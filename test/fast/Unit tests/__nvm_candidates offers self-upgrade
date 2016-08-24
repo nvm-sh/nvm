@@ -1,0 +1,48 @@
+#!/bin/sh
+# shellcheck shell=bash
+
+{ [ -n "${BASH_VERSION-}" ] && ! shopt -oq posix; } || exec bash "$0" "$@"
+set -e
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+NVM_DIR="$(mktemp -d)" || die 'mktemp failed'
+export NVM_DIR
+cleanup() {
+  if [ -n "${NVM_DIR-}" ] && [ -d "${NVM_DIR}" ]; then
+    rm -rf "${NVM_DIR}"
+  fi
+}
+trap cleanup 0
+
+set -- --no-use
+# shellcheck disable=SC1091
+\. "${root}/nvm.sh"
+set --
+# shellcheck disable=SC1091
+\. "${root}/bash_completion"
+
+complete_for() {
+  COMP_WORDS=("$@")
+  COMP_CWORD=$(( $# - 1 ))
+  COMPREPLY=(stale)
+  __nvm
+}
+
+offers_self_upgrade() {
+  local reply
+  for reply in "${COMPREPLY[@]}"; do
+    [ "${reply}" = 'self-upgrade' ] && return 0
+  done
+  return 1
+}
+
+complete_for nvm self-
+[ "${COMPREPLY[*]}" = 'self-upgrade' ] || die "nvm self-: got [${COMPREPLY[*]}]"
+
+complete_for nvm ''
+offers_self_upgrade || die "nvm '': self-upgrade missing from [${COMPREPLY[*]}]"
+
+complete_for nvm self-upgrade ''
+[ "${#COMPREPLY[@]}" -eq 0 ] || die "nvm self-upgrade '': expected no extra completions, got [${COMPREPLY[*]}]"

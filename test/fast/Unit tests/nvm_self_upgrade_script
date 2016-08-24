@@ -1,0 +1,239 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+\. ../../common.sh
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+UP_DIR="${TEST_ROOT}/script-install"
+mkdir -p "${UP_DIR}" || die 'mkdir failed'
+cat > "${UP_DIR}/nvm.sh" <<'EOF' || die 'failed to write nvm.sh'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.0.0'
+    ;;
+  esac
+}
+EOF
+printf '#!/bin/sh\n# orig-exec\n' > "${UP_DIR}/nvm-exec" || die 'failed to write nvm-exec'
+chmod 0755 "${UP_DIR}/nvm-exec" || die 'failed to chmod nvm-exec'
+printf '# orig-comp\n' > "${UP_DIR}/bash_completion" || die 'failed to write bash_completion'
+
+# Missing or symlinked lock directory is refused before touching files or downloading
+LOCK_DIR="${UP_DIR}/.nvm-self-upgrade.lock"
+DL_GUARD="${TEST_ROOT}/unexpected-dl"
+rm -f "${DL_GUARD}"
+(
+  nvm_download() { : > "${DL_GUARD}"; return 1; }
+  try_err nvm_self_upgrade_script "${UP_DIR}" v8.1.0 ''
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'missing lock directory'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'missing lock dir arg must fail with diagnostic'
+[ ! -e "${DL_GUARD}" ] || die 'missing lock dir must not reach nvm_download'
+
+ln -s "${TEST_ROOT}" "${LOCK_DIR}" || die 'ln lock failed'
+(
+  nvm_download() { : > "${DL_GUARD}"; return 1; }
+  try_err nvm_self_upgrade_script "${UP_DIR}" v8.1.0 "${LOCK_DIR}"
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'missing lock directory'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'symlinked lock dir must fail with diagnostic'
+[ ! -e "${DL_GUARD}" ] || die 'symlinked lock dir must not reach nvm_download'
+rm -f "${LOCK_DIR}"
+
+mkdir -m 700 "${LOCK_DIR}" || die 'mkdir lock failed'
+
+# Rejects malformed companion bash_completion (when bash is available) without touching any file
+if command -v bash >/dev/null 2>&1; then
+  (
+    nvm_download() {
+      DL_OUT=''
+      DL_URL=''
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          -o) DL_OUT="$2"; shift 2 ;;
+          http*://*) DL_URL="$1"; shift ;;
+          *) shift ;;
+        esac
+      done
+      case "${DL_URL}" in
+        */nvm.sh)
+          cat > "${DL_OUT}" <<'EOS'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+EOS
+        ;;
+        */nvm-exec) printf '#!/bin/sh\nexec "$@"\n' > "${DL_OUT}" ;;
+        */bash_completion) printf 'if then ((( broken\n' > "${DL_OUT}" ;;
+      esac
+      return 0
+    }
+    try_err nvm_self_upgrade_script "${UP_DIR}" v8.1.0 "${LOCK_DIR}"
+    [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+    case "${CAPTURED_STDERR}" in
+      *'bash_completion'*'failed syntax validation'*) ;;
+      *) exit 1 ;;
+    esac
+  ) || die 'malformed bash_completion should fail with completion syntax diagnostic'
+  [ "$(nvm_self_upgrade_disk_version "${UP_DIR}/nvm.sh")" = '8.0.0' ] \
+    || die 'malformed companion overwrote nvm.sh'
+  grep -Fq '# orig-exec' "${UP_DIR}/nvm-exec" \
+    || die 'malformed companion overwrote nvm-exec'
+  grep -Fq '# orig-comp' "${UP_DIR}/bash_completion" \
+    || die 'malformed companion overwrote bash_completion'
+fi
+
+# Writable NVM_AUTH_HEADER (including shadowed outer/inner scopes) is cleared before downloading;
+# readonly NVM_AUTH_HEADER fails closed
+AUTH_LEAK="${TEST_ROOT}/auth-leaked"
+AUTH_DL_CALLED="${TEST_ROOT}/auth-dl-called"
+rm -f "${AUTH_LEAK}" "${AUTH_DL_CALLED}"
+(
+  NVM_AUTH_HEADER='Bearer outer-secret'
+  nvm_download() {
+    : > "${AUTH_DL_CALLED}"
+    if [ -n "${NVM_AUTH_HEADER-}" ]; then
+      : > "${AUTH_LEAK}"
+    fi
+    return 1
+  }
+  NVM_AUTH_HEADER='Bearer inner-secret' try_err nvm_self_upgrade_script "${UP_DIR}" v8.1.0 "${LOCK_DIR}"
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'Failed to download nvm.sh'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'writable NVM_AUTH_HEADER test failed unexpectedly'
+[ -e "${AUTH_DL_CALLED}" ] \
+  || die 'writable NVM_AUTH_HEADER test never reached nvm_download'
+[ ! -e "${AUTH_LEAK}" ] \
+  || die 'writable NVM_AUTH_HEADER was not cleared before nvm_download'
+
+RO_DL_CALLED="${TEST_ROOT}/ro-dl-called"
+rm -f "${RO_DL_CALLED}"
+(
+  readonly NVM_AUTH_HEADER='Bearer secret-readonly'
+  nvm_download() { : > "${RO_DL_CALLED}"; return 1; }
+  try_err nvm_self_upgrade_script "${UP_DIR}" v8.1.0 "${LOCK_DIR}"
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'NVM_AUTH_HEADER is readonly'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'readonly non-empty NVM_AUTH_HEADER must fail closed before downloading'
+[ ! -e "${RO_DL_CALLED}" ] \
+  || die 'readonly NVM_AUTH_HEADER must not reach nvm_download'
+
+# Rejects staged version mismatch and initialization failure before overwriting files
+for BAD_MODE in mismatch initfail; do
+  (
+    nvm_download() {
+      DL_OUT=''
+      DL_URL=''
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          -o) DL_OUT="$2"; shift 2 ;;
+          http*://*) DL_URL="$1"; shift ;;
+          *) shift ;;
+        esac
+      done
+      case "${DL_URL}" in
+        */nvm.sh)
+          if [ "${BAD_MODE}" = 'mismatch' ]; then
+            printf 'nvm_echo() { command printf "%%s\\n" "$*"; }\nnvm() {\n  case "${1-}" in\n    "--version" | "-v")\n      nvm_echo "8.0.9"\n    ;;\n  esac\n}\n' > "${DL_OUT}"
+          else
+            printf 'nvm_echo() { command printf "%%s\\n" "$*"; }\nnvm() {\n  case "${1-}" in\n    "--version" | "-v")\n      nvm_echo "8.1.0"\n    ;;\n  esac\n}\nreturn 1\n' > "${DL_OUT}"
+          fi
+        ;;
+        */nvm-exec) printf '#!/bin/sh\nexec "$@"\n' > "${DL_OUT}" ;;
+        */bash_completion) printf '# comp\n' > "${DL_OUT}" ;;
+      esac
+      return 0
+    }
+    try_err nvm_self_upgrade_script "${UP_DIR}" v8.1.0 "${LOCK_DIR}"
+    [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+    if [ "${BAD_MODE}" = 'mismatch' ]; then
+      case "${CAPTURED_STDERR}" in *'version mismatch'*) ;; *) exit 1 ;; esac
+    else
+      case "${CAPTURED_STDERR}" in *'failed initialization check'*) ;; *) exit 1 ;; esac
+    fi
+  ) || die "staged ${BAD_MODE} must fail with specific diagnostic"
+done
+[ "$(nvm_self_upgrade_disk_version "${UP_DIR}/nvm.sh")" = '8.0.0' ] \
+  || die 'rejected staged nvm.sh overwrote existing nvm.sh'
+
+# Signal exit (>128) inside subshell cleans up lock directory automatically
+SIG_LOCK="${TEST_ROOT}/sig-lock"
+mkdir -m 700 "${SIG_LOCK}" || die 'mkdir sig-lock failed'
+SIG_RC=0
+(
+  nvm_download() { exit 130; }
+  nvm_self_upgrade_script "${UP_DIR}" v8.1.0 "${SIG_LOCK}" >/dev/null 2>&1
+) || SIG_RC=$?
+[ "${SIG_RC}" = '130' ] || die "expected exit 130 on signal abort, got '${SIG_RC}'"
+[ ! -e "${SIG_LOCK}" ] || die 'signal abort in nvm_self_upgrade_script left lock dir behind'
+
+# Permissive umask 000 still installs non-world-writable modes (0644 / 0755)
+PERM_DIR="${TEST_ROOT}/perm-install"
+PERM_LOCK="${PERM_DIR}/.nvm-self-upgrade.lock"
+mkdir -p "${PERM_DIR}" "${PERM_LOCK}" || die 'mkdir perm dirs failed'
+cp "${UP_DIR}/nvm.sh" "${PERM_DIR}/nvm.sh" || die 'cp nvm.sh failed'
+(
+  umask 000
+  nvm_download() {
+    DL_OUT=''
+    DL_URL=''
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -o) DL_OUT="$2"; shift 2 ;;
+        http*://*) DL_URL="$1"; shift ;;
+        *) shift ;;
+      esac
+    done
+    case "${DL_URL}" in
+      */nvm.sh)
+        printf 'nvm_echo() { command printf "%%s\\n" "$*"; }\nnvm() {\n  case "${1-}" in\n    "--version" | "-v")\n      nvm_echo "8.1.0"\n    ;;\n  esac\n}\n' > "${DL_OUT}"
+      ;;
+      */nvm-exec) printf '#!/bin/sh\nexec "$@"\n' > "${DL_OUT}" ;;
+      */bash_completion) printf '# comp\n' > "${DL_OUT}" ;;
+    esac
+    return 0
+  }
+  nvm_self_upgrade_script "${PERM_DIR}" v8.1.0 "${PERM_LOCK}"
+) || die 'nvm_self_upgrade_script failed under umask 000'
+PERM_SH="$(ls -ld "${PERM_DIR}/nvm.sh" | awk '{print $1}')"
+PERM_EXEC="$(ls -ld "${PERM_DIR}/nvm-exec" | awk '{print $1}')"
+case "${PERM_SH}" in
+  -rw-r--r--*) ;;
+  *) die "expected 0644 on nvm.sh under umask 000, got '${PERM_SH}'" ;;
+esac
+case "${PERM_EXEC}" in
+  -rwxr-xr-x*) ;;
+  *) die "expected 0755 on nvm-exec under umask 000, got '${PERM_EXEC}'" ;;
+esac

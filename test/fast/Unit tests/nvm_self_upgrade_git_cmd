@@ -1,0 +1,43 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+  GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+  GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM \
+  GIT_TEMPLATE_DIR
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+mkdir -p "${TEST_ROOT}/empty-tpl" "${TEST_ROOT}/repo" "${TEST_ROOT}/decoy/repo" || die 'mkdir failed'
+GIT_TEMPLATE_DIR="${TEST_ROOT}/empty-tpl"
+GIT_CONFIG_GLOBAL='/dev/null'
+GIT_CONFIG_NOSYSTEM=1
+export GIT_TEMPLATE_DIR GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+
+(cd "${TEST_ROOT}/repo" && git init -q && git remote add origin 'https://github.com/nvm-sh/nvm.git') \
+  || die 'failed to init repo'
+
+# Must ignore caller CDPATH, GIT_DIR, and GIT_CONFIG on relative paths
+GOT_URL="$(
+  cd "${TEST_ROOT}" || exit 1
+  CDPATH="${TEST_ROOT}/decoy"
+  GIT_DIR="${TEST_ROOT}/nonexistent"
+  GIT_CONFIG='/dev/null'
+  export CDPATH GIT_DIR GIT_CONFIG
+  nvm_self_upgrade_git_cmd 'repo' config --get remote.origin.url
+)" || die 'nvm_self_upgrade_git_cmd failed'
+[ "${GOT_URL}" = 'https://github.com/nvm-sh/nvm.git' ] \
+  || die "expected official URL, got '${GOT_URL}'"

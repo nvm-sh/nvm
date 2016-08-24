@@ -1,0 +1,40 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+
+for GOOD in \
+  'https://github.com/nvm-sh/nvm' \
+  'https://github.com/nvm-sh/nvm/' \
+  'https://github.com/nvm-sh/nvm.git' \
+  'https://github.com/nvm-sh/nvm.git/' \
+  'https://github.com:443/nvm-sh/nvm.git' \
+  'https://GitHub.com/NVM-SH/NVM.git' \
+  'ssh://git@github.com/nvm-sh/nvm.git' \
+  'ssh://git@github.com:22/nvm-sh/nvm.git' \
+  'ssh://git@ssh.github.com:443/nvm-sh/nvm.git' \
+  'git@github.com:nvm-sh/nvm.git' \
+  'https://github.com/creationix/nvm.git' \
+  'https://github.com:443/creationix/nvm.git' \
+  'ssh://git@github.com:22/creationix/nvm.git' \
+  'git@github.com:creationix/nvm.git'
+do
+  nvm_self_upgrade_is_official_git_url "${GOOD}" \
+    || die "expected official URL: ${GOOD}"
+done
+
+for BAD in \
+  '' \
+  'http://github.com/nvm-sh/nvm.git' \
+  'git://github.com/nvm-sh/nvm.git' \
+  'https://github.com/nvm-sh/nvmrc.git' \
+  'https://github.com/someuser/nvm.git' \
+  'https://evil.example/github.com/nvm-sh/nvm.git'
+do
+  ! nvm_self_upgrade_is_official_git_url "${BAD}" \
+    || die "expected unofficial URL to be rejected: ${BAD}"
+done

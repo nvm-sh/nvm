@@ -1,0 +1,18 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+
+for GOOD in v0.0.0 v0.40.0 v0.41.0 v1.2.3 v10.20.30; do
+  nvm_is_valid_self_upgrade_tag "${GOOD}" \
+    || die "expected valid release tag: ${GOOD}"
+done
+
+for BAD in '' '0.40.0' 'v0.40' 'v0.40.0-rc.1' 'v0.40.0.1' '../v0.40.0' 'v0.40.x' 'v0.40.0 extra'; do
+  ! nvm_is_valid_self_upgrade_tag "${BAD}" \
+    || die "expected invalid tag to be rejected: ${BAD}"
+done

@@ -1,0 +1,165 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+\. ../../common.sh
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+WGET_BIN="${TEST_ROOT}/bin"
+mkdir -p "${WGET_BIN}" || die 'failed to create shim dir'
+cat > "${WGET_BIN}/wget" <<'EOF'
+#!/bin/sh
+if [ "${1-}" = '--version' ]; then
+  printf 'nvm-unit-wget-shim\n'
+  exit 0
+fi
+HAS_S=0
+for a in "$@"; do
+  case "$a" in
+    -q | --quiet) exit 0 ;;
+    -S) HAS_S=1 ;;
+  esac
+done
+[ "${HAS_S}" -eq 1 ] || exit 1
+if [ "${NVM_TEST_WGET_MODE-}" = 'following' ]; then
+  printf '  HTTP/1.1 302 Found\r\n' >&2
+  printf '  Location: https://github.com/nvm-sh/nvm/releases/tag/v8.2.0\r\n' >&2
+  printf 'Location: https://github.com/nvm-sh/nvm/releases/tag/v8.2.0 [following]\n' >&2
+else
+  printf 'HTTP/1.1 302 Found\r\n' >&2
+  printf 'location:https://github.com/nvm-sh/nvm/releases/tag/v8.1.0\r\n' >&2
+fi
+exit 0
+EOF
+chmod 0755 "${WGET_BIN}/wget"
+
+WGET_RESOLVED="$(
+  PATH="${WGET_BIN}:${PATH}"
+  export PATH
+  command -v wget 2>/dev/null || :
+)"
+if [ "${WGET_RESOLVED}" != 'wget' ]; then
+  # BusyBox standalone applet ignores PATH overrides for `command wget`; skip only wget cases there
+  SHIM_VER="$(
+    PATH="${WGET_BIN}:${PATH}"
+    export PATH
+    command wget --version 2>/dev/null || :
+  )"
+  [ "${SHIM_VER}" = 'nvm-unit-wget-shim' ] \
+    || die "wget shim was not invoked (got '${SHIM_VER}')"
+
+  GOT="$(
+    PATH="${WGET_BIN}:${PATH}"
+    export PATH
+    nvm_has_executable() { [ "${1-}" = 'wget' ]; }
+    nvm_get_latest
+  )" || die 'nvm_get_latest failed on lowercase location without space'
+  [ "${GOT}" = 'v8.1.0' ] || die "expected v8.1.0, got '${GOT}'"
+
+  GOT_F="$(
+    NVM_TEST_WGET_MODE='following'
+    export NVM_TEST_WGET_MODE
+    PATH="${WGET_BIN}:${PATH}"
+    export PATH
+    nvm_has_executable() { [ "${1-}" = 'wget' ]; }
+    nvm_get_latest
+  )" || die 'nvm_get_latest failed on GNU wget [following] line'
+  [ "${GOT_F}" = 'v8.2.0' ] || die "expected v8.2.0, got '${GOT_F}'"
+
+  # Nonzero wget exit must clear any partial Location header, emit the standard
+  # redirect diagnostic, keep stdout empty, and return exit 2 even under `set -e`
+  # in a separate shell process (not suppressed by outer `||`).
+  cat > "${WGET_BIN}/wget" <<'EOF'
+#!/bin/sh
+printf '  Location: https://github.com/nvm-sh/nvm/releases/tag/v8.9.0\r\n' >&2
+exit 8
+EOF
+  chmod 0755 "${WGET_BIN}/wget"
+  WGET_RC=0
+  sh -e -c '
+    NVM_SH="$1"
+    SHIM_DIR="$2"
+    set -- --no-use
+    . "${NVM_SH}"
+    set --
+    PATH="${SHIM_DIR}:${PATH}"
+    export PATH
+    nvm_has_executable() { [ "${1-}" = "wget" ]; }
+    nvm_get_latest
+  ' _ '../../../nvm.sh' "${WGET_BIN}" >"${TEST_ROOT}/wget.out" 2>"${TEST_ROOT}/wget.err" || WGET_RC=$?
+  [ "${WGET_RC}" = '2' ] \
+    || die "expected exit 2 under set -e, got '${WGET_RC}'"
+  [ ! -s "${TEST_ROOT}/wget.out" ] \
+    || die "expected empty stdout on wget failure, got '$(cat "${TEST_ROOT}/wget.out")'"
+  case "$(cat "${TEST_ROOT}/wget.err")" in
+    *'https://latest.nvm.sh did not redirect to the latest release on GitHub'*) ;;
+    *) die "expected redirect diagnostic on stderr, got '$(cat "${TEST_ROOT}/wget.err")'" ;;
+  esac
+fi
+
+# Nonzero curl exit must discard any partial URL, emit the standard redirect
+# diagnostic, keep stdout empty, and return exit 2 even under `set -e`.
+cat > "${WGET_BIN}/curl" <<'EOF'
+#!/bin/sh
+printf 'https://github.com/nvm-sh/nvm/releases/tag/v8.9.0\n'
+printf 'curl: (22) simulated error\n' >&2
+exit 22
+EOF
+chmod 0755 "${WGET_BIN}/curl"
+CURL_RC=0
+sh -e -c '
+  NVM_SH="$1"
+  SHIM_DIR="$2"
+  set -- --no-use
+  . "${NVM_SH}"
+  set --
+  PATH="${SHIM_DIR}:${PATH}"
+  export PATH
+  nvm_has_executable() { [ "${1-}" = "curl" ]; }
+  nvm_curl_use_compression() { return 1; }
+  nvm_get_latest
+' _ '../../../nvm.sh' "${WGET_BIN}" >"${TEST_ROOT}/curl.out" 2>"${TEST_ROOT}/curl.err" || CURL_RC=$?
+[ "${CURL_RC}" = '2' ] \
+  || die "expected curl exit 2 under set -e, got '${CURL_RC}'"
+[ ! -s "${TEST_ROOT}/curl.out" ] \
+  || die "expected empty stdout on curl failure, got '$(cat "${TEST_ROOT}/curl.out")'"
+case "$(cat "${TEST_ROOT}/curl.err")" in
+  *'https://latest.nvm.sh did not redirect to the latest release on GitHub'*) ;;
+  *) die "expected redirect diagnostic on curl stderr, got '$(cat "${TEST_ROOT}/curl.err")'" ;;
+esac
+
+# Signal exit (>128) from curl propagates directly without turning into exit 2
+cat > "${WGET_BIN}/curl" <<'EOF' || die 'failed to write signal curl shim'
+#!/bin/sh
+exit 130
+EOF
+chmod 0755 "${WGET_BIN}/curl" || die 'failed to chmod signal curl shim'
+CURL_SIG_RC=0
+sh -e -c '
+  NVM_SH="$1"
+  SHIM_DIR="$2"
+  set -- --no-use
+  . "${NVM_SH}"
+  set --
+  PATH="${SHIM_DIR}:${PATH}"
+  export PATH
+  nvm_has_executable() { [ "${1-}" = "curl" ]; }
+  nvm_curl_use_compression() { return 1; }
+  nvm_get_latest
+' _ '../../../nvm.sh' "${WGET_BIN}" >"${TEST_ROOT}/curl-sig.out" 2>"${TEST_ROOT}/curl-sig.err" || CURL_SIG_RC=$?
+[ "${CURL_SIG_RC}" = '130' ] \
+  || die "expected signal exit 130 from curl, got '${CURL_SIG_RC}'"
+[ ! -s "${TEST_ROOT}/curl-sig.out" ] \
+  || die 'expected empty stdout on curl signal exit'
