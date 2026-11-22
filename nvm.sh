@@ -7188,7 +7188,10 @@ nvm() {
         NVM_VERSION="system"
       else
         NVM_VERSION="$(nvm_version "${NVM_PROVIDED_VERSION}")" ||:
-        if [ "_${NVM_VERSION}" = '_N/A' ] && nvm_explain_excluded_version "${NVM_PROVIDED_VERSION}"; then
+        if [ "_${NVM_VERSION}" = '_N/A' ]; then
+          if ! nvm_explain_excluded_version "${NVM_PROVIDED_VERSION}"; then
+            nvm_err "Version '${NVM_PROVIDED_VERSION}' is not installed."
+          fi
           return 3
         fi
       fi
