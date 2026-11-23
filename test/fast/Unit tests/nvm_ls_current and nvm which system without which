@@ -1,0 +1,57 @@
+#!/bin/sh
+
+TEST_DIR=''
+
+cleanup() {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+  unset -f node 2>/dev/null
+  alias node='node'
+  unalias node
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+TEST_DIR="$(mktemp -d)" || die 'could not make a temp dir'
+
+# some systems, like Fedora container images, have no `which`
+# `command -v` prints only the name of a builtin, so search the PATH for each tool
+for TOOL in dirname printf sed awk tr mv; do
+  TOOL_PATH="$(echo "${PATH}" | tr ':' '\n' | while IFS= read -r DIR; do
+    if [ -f "${DIR}/${TOOL}" ] && [ -x "${DIR}/${TOOL}" ]; then
+      echo "${DIR}/${TOOL}"
+      break
+    fi
+  done)"
+  [ -n "${TOOL_PATH}" ] || die "could not find ${TOOL}"
+  ln -s "${TOOL_PATH}" "${TEST_DIR}/${TOOL}" || die "could not link ${TOOL}"
+done
+printf '#!/bin/sh\necho v20.0.0\n' > "${TEST_DIR}/node"
+chmod a+x "${TEST_DIR}/node"
+
+OUTPUT="$(PATH="${TEST_DIR}" nvm_ls_current)"
+[ "_${OUTPUT}" = '_system' ] || die "without \`which\`, nvm_ls_current printed >${OUTPUT}<, expected >system<"
+
+OUTPUT="$(PATH="${TEST_DIR}" nvm which system 2>&1)"
+[ "_${OUTPUT}" = "_${TEST_DIR}/node" ] || die "without \`which\`, nvm which system printed >${OUTPUT}<, expected >${TEST_DIR}/node<"
+
+# defined before the alias, so zsh does not expand the alias in the definition
+node() { echo function; }
+OUTPUT="$(PATH="${TEST_DIR}" nvm which system 2>&1)"
+[ "_${OUTPUT}" = "_${TEST_DIR}/node" ] || die "without \`which\`, with a node function, nvm which system printed >${OUTPUT}<, expected >${TEST_DIR}/node<"
+unset -f node
+
+alias node='echo alias'
+OUTPUT="$(PATH="${TEST_DIR}" nvm which system 2>&1)"
+[ "_${OUTPUT}" = "_${TEST_DIR}/node" ] || die "without \`which\`, with node aliased, nvm which system printed >${OUTPUT}<, expected >${TEST_DIR}/node<"
+unalias node
+
+# like `which`, a removed node is gone, even while the shell still has its path hashed
+OUTPUT="$(PATH="${TEST_DIR}"; hash node; mv "${TEST_DIR}/node" "${TEST_DIR}/removed-node"; nvm_ls_current)"
+mv "${TEST_DIR}/removed-node" "${TEST_DIR}/node" || die 'could not restore the node fixture'
+[ "_${OUTPUT}" = '_none' ] || die "with node removed but still hashed, nvm_ls_current printed >${OUTPUT}<, expected >none<"
+
+cleanup

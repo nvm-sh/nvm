@@ -83,16 +83,22 @@ nvm_type() {
   fi
 }
 
-# resolves like `command "${1}"` does: only executables on the PATH,
-# ignoring shell functions and aliases
-nvm_has_executable() {
+# prints the path `command "${1}"` runs: only executables on the PATH,
+# ignoring shell functions and aliases; unlike `which`, available everywhere
+nvm_executable_path() {
   (
     # `|| true` so that shells with errexit-style options (eg, zsh's ERR_RETURN)
     # do not abort the subshell when the name is not an alias or a function
     unalias "${1-}" 2>/dev/null || true
     unset -f "${1-}" 2>/dev/null || true
-    command -v "${1-}" >/dev/null 2>&1
+    # bash's and dash's `command -v` trust the hash table, even for a removed file
+    hash -r 2>/dev/null || true
+    command -v "${1-}" 2>/dev/null
   )
+}
+
+nvm_has_executable() {
+  nvm_executable_path "${1-}" >/dev/null
 }
 
 nvm_has_non_aliased() {
@@ -2224,7 +2230,7 @@ nvm_alias() {
 
 nvm_ls_current() {
   local NVM_LS_CURRENT_NODE_PATH
-  if ! NVM_LS_CURRENT_NODE_PATH="$(command which node 2>/dev/null)"; then
+  if ! NVM_LS_CURRENT_NODE_PATH="$(nvm_executable_path node)"; then
     nvm_echo 'none'
   elif nvm_tree_contains_path "$(nvm_version_dir iojs)" "${NVM_LS_CURRENT_NODE_PATH}"; then
     nvm_add_iojs_prefix "$(iojs --version 2>/dev/null)"
@@ -6975,7 +6981,7 @@ nvm() {
       if [ "_${NVM_VERSION}" = '_system' ]; then
         if nvm_has_system_iojs >/dev/null 2>&1 || nvm_has_system_node >/dev/null 2>&1; then
           local NVM_BIN
-          NVM_BIN="$(nvm use system >/dev/null 2>&1 && command which node)"
+          NVM_BIN="$(nvm use system >/dev/null 2>&1 && nvm_executable_path node)"
           if [ -n "${NVM_BIN}" ]; then
             nvm_echo "${NVM_BIN}"
             return
@@ -7366,7 +7372,7 @@ nvm() {
         nvm_version_greater nvm_version_greater_than_or_equal_to \
         nvm_print_npm_version nvm_install_latest_npm nvm_npm_global_modules \
         nvm_has_system_node nvm_has_system_iojs \
-        nvm_download nvm_get_latest nvm_has nvm_has_executable nvm_install_default_packages nvm_get_default_packages \
+        nvm_download nvm_get_latest nvm_has nvm_has_executable nvm_executable_path nvm_install_default_packages nvm_get_default_packages \
         nvm_curl_use_compression nvm_curl_version \
         nvm_auto nvm_supports_xz \
         nvm_echo nvm_err nvm_grep nvm_cd nvm_cd_root nvm_npm \
