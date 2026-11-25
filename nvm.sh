@@ -4534,7 +4534,11 @@ nvm_get_make_jobs() {
   local NVM_CPU_CORES
   case "_${NVM_OS}" in
     "_linux")
-      NVM_CPU_CORES="$(nvm_grep -c -E '^processor.+: [0-9]+' /proc/cpuinfo)"
+      # nproc honors CPU affinity; /proc/cpuinfo does not. GNU nproc also honors OpenMP vars.
+      if ! NVM_CPU_CORES="$(command env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null)" \
+        || ! nvm_is_natural_num "${NVM_CPU_CORES}"; then
+        NVM_CPU_CORES="$(nvm_grep -c -E '^processor.+: [0-9]+' /proc/cpuinfo)"
+      fi
     ;;
     "_freebsd" | "_darwin" | "_openbsd")
       NVM_CPU_CORES="$(sysctl -n hw.ncpu)"

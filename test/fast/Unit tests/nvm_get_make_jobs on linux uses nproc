@@ -1,0 +1,149 @@
+#!/bin/sh
+
+ORIG_PATH="${PATH}"
+TMP_DIR="$(mktemp -d)"
+
+SHIMS="${TMP_DIR}/bin"
+OUT="${TMP_DIR}/out"
+ERR="${TMP_DIR}/err"
+PROC_LOG="${TMP_DIR}/proc-probe"
+
+cleanup () {
+  export PATH="${ORIG_PATH}"
+  unset -f nvm_get_os nvm_grep
+  rm -rf "${TMP_DIR}"
+}
+
+die () { cleanup; echo "$@" ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+mkdir -p "${SHIMS}"
+
+shim () {
+  {
+    echo '#!/bin/sh'
+    echo "$2"
+  } > "${SHIMS}/$1"
+  chmod +x "${SHIMS}/$1"
+}
+
+shim_absent () {
+  shim "$1" "echo 'PROBE_NOISE: $1' >&2; exit 127"
+}
+
+nvm_get_os () {
+  nvm_echo linux
+}
+
+# mock /proc/cpuinfo without replacing grep for any other purpose
+PROC_COUNT=16
+nvm_grep () {
+  if [ "${4-}" = '/proc/cpuinfo' ]; then
+    echo probed >> "${PROC_LOG}"
+    nvm_echo "${PROC_COUNT}"
+  else
+    GREP_OPTIONS='' command grep "$@"
+  fi
+}
+
+run () {
+  NVM_MAKE_JOBS=''
+  nvm_get_make_jobs "$@" >"${OUT}" 2>"${ERR}"
+}
+
+assert_jobs () {
+  [ "_${NVM_MAKE_JOBS}" = "_$1" ] \
+    || die "${2}: expected NVM_MAKE_JOBS ${1}, got '${NVM_MAKE_JOBS}'"
+}
+
+assert_stdout () {
+  ACTUAL="$(cat "${OUT}")"
+  [ "_${ACTUAL}" = "_$1" ] \
+    || die "${2}: expected stdout '${1}', got '${ACTUAL}'"
+}
+
+assert_no_probe_noise () {
+  ! nvm_grep -q 'PROBE_NOISE' "${ERR}" \
+    || die "${1}: a failed probe leaked to stderr: '$(cat "${ERR}")'"
+}
+
+assert_not_nagged () {
+  ! nvm_grep -q 'Please report an issue on GitHub' "${ERR}" \
+    || die "${1}: unexpected report-an-issue message"
+}
+
+assert_nagged () {
+  nvm_grep -q 'Please report an issue on GitHub' "${ERR}" \
+    || die "${1}: expected the report-an-issue message, got '$(cat "${ERR}")'"
+}
+
+unset OMP_NUM_THREADS OMP_THREAD_LIMIT
+export PATH="${SHIMS}:${ORIG_PATH}"
+
+shim nproc 'echo 4'
+run
+assert_jobs 3 'linux uses available CPUs'
+[ ! -e "${PROC_LOG}" ] || die 'linux used /proc/cpuinfo despite a valid nproc result'
+assert_not_nagged 'linux uses nproc'
+
+shim nproc 'echo 1'
+run
+assert_jobs 1 'linux restricted to one CPU'
+
+shim nproc 'echo 2'
+run
+assert_jobs 1 'linux restricted to two CPUs'
+
+# GNU nproc honors OpenMP variables; neither should influence make jobs,
+# and neither should be modified in the caller.
+export OMP_NUM_THREADS=99 OMP_THREAD_LIMIT=1
+shim nproc 'if [ -n "${OMP_NUM_THREADS+x}${OMP_THREAD_LIMIT+x}" ]; then echo 1; else echo 4; fi'
+run
+assert_jobs 3 'linux ignores OpenMP settings'
+[ "${OMP_NUM_THREADS}" = 99 ] && [ "${OMP_THREAD_LIMIT}" = 1 ] || die 'OpenMP settings changed in caller'
+[ ! -e "${PROC_LOG}" ] || die 'linux consulted /proc/cpuinfo despite successful nproc'
+
+(
+  readonly OMP_NUM_THREADS OMP_THREAD_LIMIT
+  run
+  assert_jobs 3 'linux ignores readonly OpenMP settings'
+  [ "${OMP_NUM_THREADS}" = 99 ] && [ "${OMP_THREAD_LIMIT}" = 1 ] || die 'readonly OpenMP settings changed'
+  [ ! -e "${PROC_LOG}" ] || die 'readonly OpenMP settings caused a fallback'
+  assert_no_probe_noise 'linux readonly OpenMP settings'
+) || die 'readonly OpenMP settings test failed'
+
+shim_absent nproc
+run
+assert_jobs 15 'linux falls back when nproc is missing'
+[ -e "${PROC_LOG}" ] || die 'linux did not consult /proc/cpuinfo'
+assert_no_probe_noise 'linux missing nproc'
+assert_not_nagged 'linux missing nproc'
+
+for INVALID in '' 0 invalid; do
+  shim nproc "echo '${INVALID}'"
+  run
+  assert_jobs 15 "linux falls back for invalid nproc result '${INVALID}'"
+  assert_not_nagged 'linux invalid nproc'
+done
+
+shim nproc 'echo 4; echo PROBE_NOISE >&2; exit 1'
+run
+assert_jobs 15 'linux ignores output from a failed nproc'
+assert_no_probe_noise 'linux failed nproc'
+
+PROC_COUNT=0
+run
+assert_jobs 1 'linux no valid probe'
+assert_nagged 'linux no valid probe'
+
+rm -f "${PROC_LOG}"
+shim nproc 'echo PROBE_NOISE >&2; echo 1'
+run 7
+assert_jobs 7 'linux explicit jobs'
+[ ! -e "${PROC_LOG}" ] || die 'explicit jobs probed /proc/cpuinfo'
+assert_stdout 'number of `make` jobs: 7' 'linux explicit jobs'
+assert_no_probe_noise 'linux explicit jobs'
+
+cleanup
