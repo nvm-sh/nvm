@@ -1,0 +1,61 @@
+#!/bin/sh
+
+# `nvm install` fails with nvm_install_default_packages' status,
+# except 3 (npm failing to install the packages), which it only reports.
+
+TMP_DIR=''
+cleanup() {
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+}
+
+die() { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+unset npm_config_prefix NPM_CONFIG_PREFIX
+
+TMP_DIR="$(mktemp -d)"
+[ -n "${TMP_DIR}" ] || die 'unable to create a temp dir'
+NVM_DIR="${TMP_DIR}/nvm"
+mkdir -p "${NVM_DIR}" || die 'unable to create NVM_DIR'
+
+version='v20.0.0'
+version_path="${NVM_DIR}/versions/node/${version}"
+
+# Stay offline, and keep everything but the default packages inert.
+nvm_remote_version() { nvm_echo "${version}"; }
+nvm_has_executable() { return 0; }
+nvm_binary_available() { return 0; }
+nvm_install_source() { return 1; }
+nvm_use_if_needed() { return 0; }
+nvm_install_npm_if_needed() { return 0; }
+nvm_ensure_default_set() { return 0; }
+nvm_install_binary() {
+  mkdir -p "${version_path}/bin"
+  printf '#!/bin/sh\necho "%s"\n' "${version}" > "${version_path}/bin/node"
+  chmod +x "${version_path}/bin/node"
+}
+nvm_install_default_packages() { return "${DEFAULT_PACKAGES_STATUS}"; }
+
+for DEFAULT_PACKAGES_STATUS in 0 1 2 3; do
+  case "${DEFAULT_PACKAGES_STATUS}" in
+    3) EXPECTED=0 ;;
+    *) EXPECTED="${DEFAULT_PACKAGES_STATUS}" ;;
+  esac
+
+  rm -rf "${version_path}"
+  OUTPUT="$(nvm install -b "${version}" 2>&1)" && STATUS=0 || STATUS=$?
+  [ "${STATUS}" = "${EXPECTED}" ] || die "a new install with nvm_install_default_packages returning ${DEFAULT_PACKAGES_STATUS}: expected ${EXPECTED}, got ${STATUS}; output >${OUTPUT}<"
+
+  OUTPUT="$(nvm install -b "${version}" 2>&1)" && STATUS=0 || STATUS=$?
+  case "${OUTPUT}" in
+    *'is already installed'*) ;;
+    *) die "expected the second install to find ${version} already installed; got >${OUTPUT}<" ;;
+  esac
+  [ "${STATUS}" = "${EXPECTED}" ] || die "an existing install with nvm_install_default_packages returning ${DEFAULT_PACKAGES_STATUS}: expected ${EXPECTED}, got ${STATUS}; output >${OUTPUT}<"
+done
+
+cleanup
