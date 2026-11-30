@@ -1,0 +1,173 @@
+#!/bin/sh
+
+set -e
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+TEST_ROOT="$(cd ../.. && pwd)"
+WORK="$(mktemp -d)" || die 'could not create a temporary directory'
+WORK="$(cd "${WORK}" && pwd -P)" || die 'could not resolve the temporary directory'
+ORIGINAL_PATH="${PATH}"
+trap 'PATH="${ORIGINAL_PATH}" command rm -rf "${WORK}"' EXIT
+
+export HOME="${WORK}/home"
+export NVM_DIR="${WORK}/nvm install [test]"
+INSTALL_DIR="${NVM_DIR}"
+MANAGED_BIN="${NVM_DIR}/versions/node/v22.0.0/bin"
+PROFILE="${HOME}/.bashrc"
+OUTPUT="${WORK}/output"
+mkdir -p "${HOME}" "${MANAGED_BIN}" "${NVM_DIR}/.cache" "${NVM_DIR}/alias" \
+  "${NVM_DIR}/versions/node/v22.0.0/lib/node_modules/example"
+cp "${TEST_ROOT}/nvm.sh" "${TEST_ROOT}/nvm-exec" "${TEST_ROOT}/bash_completion" "${NVM_DIR}/"
+printf '%s\n' 'export NVM_DIR="$HOME/.nvm"' '. "$NVM_DIR/nvm.sh"' 'export EXTRA=1' > "${PROFILE}"
+cp "${PROFILE}" "${WORK}/original-profile"
+printf '%s\n' example > "${NVM_DIR}/default-packages"
+printf '%s\n' v22.0.0 > "${NVM_DIR}/alias/default"
+ln -s "${HOME}" "${NVM_DIR}/outside"
+\. "${NVM_DIR}/nvm.sh" --no-use
+
+check_profile() {
+  cmp "${PROFILE}" "${WORK}/original-profile" || die 'shell profile changed'
+}
+
+check_loaded() {
+  [ -d "${INSTALL_DIR}" ] && [ -s "${INSTALL_DIR}/default-packages" ] || die 'installation files changed'
+  [ "${NVM_DIR-}" = "${INSTALL_DIR}" ] && command -v nvm >/dev/null || die 'nvm was unloaded'
+  check_profile
+}
+
+expect_output() {
+  grep -F -- "$1" "${OUTPUT}" >/dev/null || die "missing output: $1
+$(cat "${OUTPUT}")"
+}
+
+export NVM_UNINSTALL_STATUS=0
+nvm uninstall --self > "${OUTPUT}" 2>&1 <<'EOF'
+yes
+EOF
+unset NVM_UNINSTALL_STATUS
+expect_output 'A terminal is required'
+expect_output 'nvm_dir="$NVM_DIR"'
+expect_output 'nvm unload'
+expect_output 'rm -rf -- "$nvm_dir"'
+expect_output 'shell startup files'
+check_loaded
+
+# A literal version alias named nvm still takes the regular uninstall path.
+. "${TEST_ROOT}/test/common.sh"
+make_fake_node v20.0.0 || die 'could not create a fake Node.js installation'
+printf '%s\n' v20.0.0 > "${NVM_DIR}/alias/nvm"
+nvm uninstall nvm > "${OUTPUT}" 2>&1 || die 'could not uninstall the nvm alias'
+expect_output 'Uninstalled node v20.0.0'
+[ ! -e "${NVM_DIR}/versions/node/v20.0.0" ] || die 'the aliased version was left installed'
+check_loaded
+
+for ARG in --only=lts --lts v22.0.0 --self; do
+  STATUS=0
+  nvm uninstall --self "${ARG}" > "${OUTPUT}" 2>&1 || STATUS=$?
+  [ "${STATUS}" -eq 127 ] || die "accepted --self alongside ${ARG}"
+  expect_output 'Usage: nvm uninstall --self'
+  STATUS=0
+  nvm uninstall "${ARG}" --self > "${OUTPUT}" 2>&1 || STATUS=$?
+  [ "${STATUS}" -eq 127 ] || die "accepted ${ARG} before --self"
+done
+
+# Exercise prompt handling without requiring the test runner to allocate a PTY.
+nvm_can_prompt() { return 0; }
+if [ -n "${ZSH_VERSION-}" ]; then
+  chpwd() { : > "${WORK}/chpwd"; }
+fi
+for ANSWER in '' no 'yes please'; do
+  nvm uninstall --self > "${OUTPUT}" 2>&1 <<EOF
+${ANSWER}
+EOF
+  expect_output 'Proceed? (y/N)'
+  expect_output 'Aborted.'
+  check_loaded
+done
+nvm uninstall --self </dev/null > "${OUTPUT}" 2>&1
+expect_output 'Aborted.'
+check_loaded
+
+(
+  # Guard against deleting anything if path validation regresses.
+  mkdir "${WORK}/bin"
+  cat > "${WORK}/bin/rm" <<'EOF'
+#!/bin/sh
+printf '%s\n' 'unexpected rm' >&2
+exit 1
+EOF
+  chmod +x "${WORK}/bin/rm"
+  export PATH="${WORK}/bin:${PATH}"
+  mkdir -p "${WORK}/unrelated" "${WORK}/ancestor/home"
+  cp "${INSTALL_DIR}/nvm.sh" "${WORK}/unrelated/"
+  for DIR in "${HOME}" "${WORK}/ancestor"; do
+    cp "${INSTALL_DIR}/nvm.sh" "${INSTALL_DIR}/nvm-exec" "${INSTALL_DIR}/bash_completion" "${DIR}/"
+  done
+  ln -s "${INSTALL_DIR}" "${WORK}/link"
+  ln -s "${WORK}/ancestor/home" "${WORK}/home link"
+  for DIR in '' / // '/tmp/..' "${HOME}" "${HOME}/." "${WORK}/missing" \
+    "${WORK}/unrelated" "${WORK}/link//" "${WORK}/link/." relative; do
+    STATUS=0
+    (NVM_DIR="${DIR}"; nvm uninstall --self) > "${OUTPUT}" 2>&1 <<'EOF' || STATUS=$?
+yes
+EOF
+    [ "${STATUS}" -eq 1 ] || die "accepted unsafe installation path: ${DIR}"
+    expect_output 'Cannot uninstall nvm'
+    ! grep -F -- 'unexpected rm' "${OUTPUT}" || die "attempted removal of ${DIR}"
+  done
+  if (HOME="${WORK}/home link"; NVM_DIR="${WORK}/ancestor"; nvm uninstall --self) > "${OUTPUT}" 2>&1 <<'EOF'; then
+yes
+EOF
+    die 'accepted an ancestor of the physical home directory'
+  fi
+  expect_output 'installation directory contains or is $HOME'
+
+  if nvm uninstall --self > "${OUTPUT}" 2>&1 <<'EOF'; then
+yes
+EOF
+    die 'reported success when rm failed'
+  fi
+  expect_output 'Could not remove the entire nvm installation directory'
+  check_loaded
+)
+
+# Replace the directory between displaying the prompt and reading the reply.
+(
+  nvm_err() {
+    if [ "$*" = 'Proceed? (y/N)' ]; then
+      mv "${INSTALL_DIR}" "${WORK}/original"
+      mkdir "${INSTALL_DIR}"
+      cp "${WORK}/original/nvm.sh" "${WORK}/original/nvm-exec" "${WORK}/original/bash_completion" "${INSTALL_DIR}/"
+    fi
+    nvm_echo "$@" >&2
+  }
+  if nvm uninstall --self > "${OUTPUT}" 2>&1 <<'EOF'; then
+yes
+EOF
+    die 'accepted a replacement directory'
+  fi
+  expect_output 'installation directory changed during confirmation'
+  [ -f "${INSTALL_DIR}/nvm.sh" ] || die 'deleted the replacement directory'
+  rm -rf "${INSTALL_DIR}"
+  mv "${WORK}/original" "${INSTALL_DIR}"
+)
+check_loaded
+
+export PATH="${MANAGED_BIN}:${ORIGINAL_PATH}"
+export NVM_BIN="${MANAGED_BIN}"
+nvm uninstall --self > "${OUTPUT}" 2>&1 <<'EOF'
+YES
+EOF
+expect_output "${INSTALL_DIR}"
+expect_output 'global packages'
+expect_output 'default-packages'
+expect_output 'Uninstalled nvm.'
+expect_output 'shell startup files'
+[ ! -e "${INSTALL_DIR}" ] || die 'installation directory still exists'
+[ -z "${NVM_DIR-}${NVM_BIN-}" ] || die 'nvm variables were left set'
+! command -v nvm >/dev/null || die 'nvm is still loaded'
+! command -v nvm_uninstall_self >/dev/null || die 'self-uninstall helper is still loaded'
+[ "${PATH}" = "${ORIGINAL_PATH}" ] || die 'PATH was not restored'
+[ ! -e "${WORK}/chpwd" ] || die 'a directory change ran a zsh hook'
+check_profile

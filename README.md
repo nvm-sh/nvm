@@ -1113,14 +1113,31 @@ As a potential alternative, [@mhart](https://github.com/mhart) (a Node contribut
 <a id="removal"></a>
 ## Uninstalling / Removal
 
+Run `nvm uninstall --self` to remove nvm. If standard input and standard error
+are connected to a terminal, nvm shows the installation path and asks you to
+confirm before deleting it. This removes the entire directory, including all
+installed Node.js and io.js versions, global packages, aliases, cached downloads,
+and `default-packages`. Save any files or package lists you want to keep before
+confirming.
+
+The command expects `NVM_DIR` to point to an absolute installation path. Use the
+manual steps below if your installation directory is a symlink or the command
+cannot verify it.
+
+After removal, nvm unloads itself from the current shell and tells you which
+lines to remove from your shell startup files. Without a terminal, the command
+prints manual removal instructions and leaves the installation in place.
+
 ### Manual Uninstall
 
 To remove `nvm` manually, execute the following:
 
-First, use `nvm unload` to remove the nvm command from your terminal session and delete the installation directory:
+First, verify that `nvm_dir` points to your nvm installation and save any files
+you want to keep. Use `nvm unload` to remove the nvm command from your terminal
+session, then delete the installation directory.
 
 ```sh
-$ nvm_dir="${NVM_DIR:-~/.nvm}"
+$ nvm_dir="${NVM_DIR:-$HOME/.nvm}"
 $ nvm unload
 $ rm -rf "$nvm_dir"
 ```

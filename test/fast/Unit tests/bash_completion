@@ -112,6 +112,12 @@ complete_for nvm use cur
 expect current
 complete_for nvm uninstall cur
 expect
+complete_for nvm uninstall --s
+expect --self
+complete_for nvm uninstall --self --l
+expect
+complete_for nvm uninstall --only=non-lts --s
+expect
 complete_for nvm unalias te
 expect 'team node'
 complete_for nvm alias my-team no

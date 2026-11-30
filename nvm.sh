@@ -18,6 +18,10 @@ nvm_stdout_is_terminal() {
   [ -t 1 ]
 }
 
+nvm_can_prompt() {
+  [ -t 0 ] && [ -t 2 ]
+}
+
 nvm_echo() {
   # in zsh, `command printf` skips the builtin and runs `/usr/bin/printf`
   if [ -n "${ZSH_VERSION-}" ]; then
@@ -3008,6 +3012,100 @@ EOF
   nvm_echo "Pruned ${NVM_REMOVED_COUNT} version(s)."
 }
 
+nvm_remove_installation() (
+  local NVM_UNINSTALL_DIR
+  NVM_UNINSTALL_DIR="${NVM_DIR-}"
+  NVM_UNINSTALL_DIR="${NVM_UNINSTALL_DIR%"${NVM_UNINSTALL_DIR##*[!/]}"}"
+  case "${NVM_UNINSTALL_DIR}" in
+    '' | / | */. | */.. | *[[:cntrl:]]* | [!/]*)
+      nvm_err 'Cannot uninstall nvm: $NVM_DIR must name an absolute installation directory.'
+      return 1
+    ;;
+  esac
+
+  set -- -P
+  # zsh's -q skips chpwd hooks while checking the installation.
+  if nvm_is_zsh; then set -- -q "$@"; fi
+  local NVM_HOME_DIR
+  NVM_HOME_DIR=''
+  if [ -n "${HOME-}" ]; then
+    NVM_HOME_DIR="$(CDPATH='' nvm_cd "$@" -- "${HOME}" >/dev/null 2>&1 && nvm_echo "${PWD}/.")" || {
+      nvm_err 'Cannot uninstall nvm: unable to resolve $HOME.'
+      return 1
+    }
+  fi
+  if [ -L "${NVM_UNINSTALL_DIR}" ] || ! nvm_cd "$@" -- "${NVM_UNINSTALL_DIR}" 2>/dev/null; then
+    nvm_err 'Cannot uninstall nvm: $NVM_DIR must name an existing directory and cannot be a symlink.'
+    return 1
+  fi
+  NVM_UNINSTALL_DIR="${PWD}"
+  case "${NVM_UNINSTALL_DIR}" in
+    *[[:cntrl:]]*)
+      nvm_err 'Cannot uninstall nvm: the installation path contains control characters.'
+      return 1
+    ;;
+  esac
+
+  if [ -n "${NVM_HOME_DIR}" ] && nvm_tree_contains_path "${NVM_UNINSTALL_DIR}" "${NVM_HOME_DIR}"; then
+    nvm_err 'Cannot uninstall nvm: the installation directory contains or is $HOME.'
+    return 1
+  fi
+  if [ . -ef / ] || ! [ -s nvm.sh ] || ! [ -f nvm-exec ] || ! [ -f bash_completion ]; then
+    nvm_err 'Cannot uninstall nvm: $NVM_DIR does not point to a recognized nvm installation.'
+    return 1
+  fi
+
+  nvm_err "This will remove the entire nvm installation directory: ${NVM_UNINSTALL_DIR}"
+  nvm_err 'This includes installed Node.js and io.js versions, global packages, aliases,'
+  nvm_err 'cached downloads, default-packages, and any other files in that directory.'
+  nvm_err 'Proceed? (y/N)'
+  local NVM_ANSWER
+  if ! IFS= read -r NVM_ANSWER; then
+    return 2
+  fi
+  case "${NVM_ANSWER}" in
+    y | Y | yes | Yes | YES) ;;
+    *) return 2 ;;
+  esac
+
+  # The subshell still has the directory we inspected as its working directory.
+  if [ -L "${NVM_UNINSTALL_DIR}" ] || ! [ . -ef "${NVM_UNINSTALL_DIR}" ]; then
+    nvm_err 'Cannot uninstall nvm: the installation directory changed during confirmation.'
+    return 1
+  fi
+  if ! command rm -rf "${NVM_UNINSTALL_DIR}"; then
+    nvm_err "Could not remove the entire nvm installation directory: ${NVM_UNINSTALL_DIR}"
+    return 1
+  fi
+)
+
+nvm_uninstall_self() {
+  local NVM_UNINSTALL_STATUS
+  NVM_UNINSTALL_STATUS=''
+  if ! nvm_can_prompt; then
+    nvm_echo 'A terminal is required to confirm removal. To uninstall nvm manually,'
+    nvm_echo 'verify that $NVM_DIR points to your nvm installation and save any files'
+    nvm_echo 'and global package lists you want to keep. Then run:'
+    nvm_echo '  nvm_dir="$NVM_DIR"'
+    nvm_echo '  nvm unload'
+    nvm_echo '  rm -rf -- "$nvm_dir"'
+  else
+    NVM_UNINSTALL_STATUS=0
+    nvm_remove_installation || NVM_UNINSTALL_STATUS=$?
+    case "${NVM_UNINSTALL_STATUS}" in
+      0) nvm_echo 'Uninstalled nvm.' ;;
+      2) nvm_echo 'Aborted.'; return 0 ;;
+      *) return "${NVM_UNINSTALL_STATUS}" ;;
+    esac
+  fi
+
+  nvm_echo 'In your shell startup files (such as ~/.bashrc, ~/.zshrc, or ~/.profile),'
+  nvm_echo 'remove the NVM_DIR export and the lines that load nvm.sh and bash_completion.'
+  if [ "${NVM_UNINSTALL_STATUS}" = 0 ]; then
+    nvm unload
+  fi
+}
+
 nvm_ls_remote_iojs() {
   NVM_LTS="${NVM_LTS-}" nvm_ls_remote_index_tab iojs std "${1-}"
 }
@@ -5301,6 +5399,7 @@ nvm() {
         nvm_echo '  nvm uninstall --lts                         Uninstall using automatic LTS (long-term support) alias `lts/*`, if available.'
         nvm_echo '  nvm uninstall --lts=<LTS name>              Uninstall using automatic alias for provided LTS line, if available.'
         nvm_echo '    --only=<categories>                       Only select from these version categories (see above)'
+        nvm_echo '  nvm uninstall --self                        Remove nvm and its installation directory after terminal confirmation.'
         nvm_echo '  nvm prune                                   Uninstall old versions, keeping the newest install per major version (per minor for 0.x), the current version, and any version an alias points to.'
         nvm_echo '                                              Versions that only an .nvmrc file needs are not detected.'
         nvm_echo '    --minor                                   Keep the newest install per minor version instead of per major version'
@@ -5380,7 +5479,7 @@ nvm() {
         nvm_echo '  nvm set-colors cgYmW                  Set text colors to cyan, green, bold yellow, magenta, and white'
         nvm_echo
         nvm_echo 'Note:'
-        nvm_echo '  to remove, delete, or uninstall nvm - just remove the `$NVM_DIR` folder (usually `~/.nvm`)'
+        nvm_echo '  `nvm uninstall --self` prints manual removal instructions when a terminal is unavailable.'
         nvm_echo
         return 0;
       ;;
@@ -6169,6 +6268,14 @@ nvm() {
       NVM_UNINSTALL_ARGS=0
       while [ $# -ne 0 ]; do
         case "${1}" in
+          --self)
+            if [ "$#" -eq 1 ] && [ "${NVM_UNINSTALL_ARGS}" -eq 0 ] && [ "${NVM_ONLY_FLAG_COUNT}" -eq 0 ]; then
+              nvm_uninstall_self
+              return $?
+            fi
+            nvm_err 'Usage: nvm uninstall --self'
+            return 127
+          ;;
           --only | --only=*)
             NVM_ONLY_FLAG="${1#--only}"
             NVM_ONLY_FLAG="${NVM_ONLY_FLAG#=}"
@@ -6185,6 +6292,7 @@ nvm() {
         nvm_err 'Usage: nvm uninstall <version>'
         nvm_err '       nvm uninstall --lts'
         nvm_err '       nvm uninstall --lts=<LTS name>'
+        nvm_err '       nvm uninstall --self'
         nvm_err '  Run `nvm --help` for full help.'
         return 127
       fi
@@ -7375,7 +7483,7 @@ nvm() {
         nvm_get_artifact_compression nvm_install_binary_extract nvm_extract_tarball \
         nvm_process_nvmrc nvm_process_nvmrc_content nvm_nvmrc_invalid_msg nvm_is_version_or_alias \
         nvm_write_nvmrc nvm_hash_reset \
-        nvm_prune \
+        nvm_prune nvm_can_prompt nvm_remove_installation nvm_uninstall_self \
         >/dev/null 2>&1
       unset NVM_NODEJS_ORG_MIRROR NVM_IOJS_ORG_MIRROR NVM_DIR \
         NVM_CD_FLAGS NVM_BIN NVM_INC NVM_MAKE_JOBS NVM_INSTALL_LOCK \

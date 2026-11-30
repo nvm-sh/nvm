@@ -80,6 +80,7 @@ __nvm_parse_context() {
           *) return 1 ;;
         esac
         ;;
+      uninstall) if [ "${word}" = --self ]; then return 1; fi ;;
     esac
     case "${word}" in
       --)
@@ -131,6 +132,7 @@ __nvm_options() {
     uninstall | use)
       flags="${only}"
       if (( arg_count == 0 )); then flags="${flags} ${lts_flags}"; fi
+      if [ "${subcommand}" = uninstall ] && (( COMP_CWORD == 2 )); then flags="${flags} --self"; fi
       if [ "${subcommand}" = use ]; then flags="${flags} --silent ${save}"; fi
       ;;
     exec | run) flags="--silent ${lts_flags} ${only}" ;;
