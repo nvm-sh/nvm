@@ -107,6 +107,7 @@ __nvm_parse_context() {
       --no-alias) no_alias='' ;;
       -s | -b) build_mode='' ;;
       --save | -w) save='' ;;
+      --delete-prefix) delete_prefix='' ;;
       --default | --alias=*) alias_target='' ;;
       --reinstall-packages-from=* | --copy-packages-from=*) reinstall='' ;;
       -*) ;;
@@ -131,7 +132,7 @@ __nvm_options() {
     uninstall | use)
       flags="${only}"
       if (( arg_count == 0 )); then flags="${flags} ${lts_flags}"; fi
-      if [ "${subcommand}" = use ]; then flags="${flags} --silent ${save}"; fi
+      if [ "${subcommand}" = use ]; then flags="${flags} --silent ${save} ${delete_prefix}"; fi
       ;;
     exec | run) flags="--silent ${lts_flags} ${only}" ;;
     ls | list)
@@ -186,6 +187,7 @@ __nvm_candidates() {
   local arg_count=0 end_options=0
   local only='--only=' lts='--lts --lts=' no_alias='--no-alias'
   local build_mode='-s -b' save='--save' alias_target='--alias= --default' reinstall='--reinstall-packages-from='
+  local delete_prefix='--delete-prefix'
   local NVM_ONLY_SELECTED="${NVM_ONLY_SELECTED-}"
   __nvm_parse_context || return 0
   if (( ! end_options )); then

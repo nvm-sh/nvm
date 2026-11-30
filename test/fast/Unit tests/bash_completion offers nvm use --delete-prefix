@@ -1,0 +1,53 @@
+#!/bin/sh
+# shellcheck shell=bash
+
+{ [ -n "${BASH_VERSION-}" ] && ! shopt -oq posix; } || exec bash "$0" "$@"
+set -e
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+NVM_DIR="$(mktemp -d)"
+export NVM_DIR
+trap 'rm -rf "${NVM_DIR}"; [ -n "${finished-}" ]' EXIT
+# shellcheck disable=SC1091
+. "${root}/nvm.sh" --no-use
+# shellcheck disable=SC1091
+. "${root}/bash_completion"
+
+complete_for() {
+  COMP_WORDS=("$@")
+  COMP_CWORD=$(( $# - 1 ))
+  COMPREPLY=(stale)
+  __nvm
+}
+
+offers() {
+  local reply
+  for reply in "${COMPREPLY[@]}"; do
+    [ "${reply}" = '--delete-prefix' ] && return 0
+  done
+  return 1
+}
+
+complete_for nvm use --de
+[ "${COMPREPLY[*]}" = '--delete-prefix' ] || die "nvm use --de: got [${COMPREPLY[*]}]"
+
+complete_for nvm use 22 --de
+[ "${COMPREPLY[*]}" = '--delete-prefix' ] || die "nvm use 22 --de: got [${COMPREPLY[*]}]"
+
+complete_for nvm use --silent -
+offers || die "nvm use --silent -: --delete-prefix missing from [${COMPREPLY[*]}]"
+
+complete_for nvm use --delete-prefix -
+! offers || die 'offered --delete-prefix twice'
+
+complete_for nvm use -- --de
+! offers || die 'offered --delete-prefix after --'
+
+for cmd in install uninstall exec run; do
+  complete_for nvm "${cmd}" --de
+  ! offers || die "offered --delete-prefix to nvm ${cmd}"
+done
+
+finished=1

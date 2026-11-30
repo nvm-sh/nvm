@@ -5416,6 +5416,7 @@ nvm() {
         nvm_echo '    --lts=<LTS name>                          Uses automatic alias for provided LTS line, if available.'
         nvm_echo '    --only=<categories>                       Only select from these version categories (see above)'
         nvm_echo '    --save                                    Writes the specified version to .nvmrc.'
+        nvm_echo '    --delete-prefix                           Removes `prefix` and `globalconfig` from the user, global and builtin npmrc files instead of erroring'
         nvm_echo '  nvm exec [current | <version>] [<command>]  Run <command> on <version>. Uses .nvmrc if version is omitted; otherwise errors.'
         nvm_echo '   The following optional arguments, if provided, must appear directly after `nvm exec`:'
         nvm_echo '    --silent                                  Silences stdout/stderr output'
