@@ -3012,6 +3012,28 @@ EOF
   nvm_echo "Pruned ${NVM_REMOVED_COUNT} version(s)."
 }
 
+nvm_check_uninstall_home() {
+  local NVM_UNINSTALL_DIR
+  NVM_UNINSTALL_DIR="${1}"
+  shift
+  case "${HOME-}" in
+    /*) ;;
+    *)
+      nvm_err 'Cannot uninstall nvm: unable to resolve $HOME as an absolute directory.'
+      return 1
+    ;;
+  esac
+  local NVM_HOME_DIR
+  NVM_HOME_DIR="$(CDPATH='' nvm_cd "$@" -- "${HOME}" >/dev/null 2>&1 && nvm_echo "${PWD}/.")" || {
+    nvm_err 'Cannot uninstall nvm: unable to resolve $HOME as an absolute directory.'
+    return 1
+  }
+  if nvm_tree_contains_path "${NVM_UNINSTALL_DIR}" "${NVM_HOME_DIR}"; then
+    nvm_err 'Cannot uninstall nvm: the installation directory contains or is $HOME.'
+    return 1
+  fi
+}
+
 nvm_remove_installation() (
   local NVM_UNINSTALL_DIR
   NVM_UNINSTALL_DIR="${NVM_DIR-}"
@@ -3026,18 +3048,6 @@ nvm_remove_installation() (
   set -- -P
   # zsh's -q skips chpwd hooks while checking the installation.
   if nvm_is_zsh; then set -- -q "$@"; fi
-  case "${HOME-}" in
-    /*) ;;
-    *)
-      nvm_err 'Cannot uninstall nvm: unable to resolve $HOME as an absolute directory.'
-      return 1
-    ;;
-  esac
-  local NVM_HOME_DIR
-  NVM_HOME_DIR="$(CDPATH='' nvm_cd "$@" -- "${HOME}" >/dev/null 2>&1 && nvm_echo "${PWD}/.")" || {
-    nvm_err 'Cannot uninstall nvm: unable to resolve $HOME as an absolute directory.'
-    return 1
-  }
   if [ -L "${NVM_UNINSTALL_DIR}" ] || ! nvm_cd "$@" -- "${NVM_UNINSTALL_DIR}" 2>/dev/null; then
     nvm_err 'Cannot uninstall nvm: $NVM_DIR must name an existing directory and cannot be a symlink.'
     return 1
@@ -3050,10 +3060,7 @@ nvm_remove_installation() (
     ;;
   esac
 
-  if nvm_tree_contains_path "${NVM_UNINSTALL_DIR}" "${NVM_HOME_DIR}"; then
-    nvm_err 'Cannot uninstall nvm: the installation directory contains or is $HOME.'
-    return 1
-  fi
+  nvm_check_uninstall_home "${NVM_UNINSTALL_DIR}" "$@" || return 1
   local NVM_UNINSTALL_MARKER NVM_UNINSTALL_MARKED
   NVM_UNINSTALL_MARKER='./.nvm-uninstall-in-progress'
   NVM_UNINSTALL_MARKED=0
@@ -3085,6 +3092,8 @@ nvm_remove_installation() (
     nvm_err 'Cannot uninstall nvm: the installation directory changed during confirmation.'
     return 1
   fi
+  # A symlink in $HOME may have changed while we waited for confirmation.
+  nvm_check_uninstall_home "${NVM_UNINSTALL_DIR}" "$@" || return 1
   # Keep proof of the confirmed uninstall until the other files are gone.
   umask 077
   set -C
@@ -3122,7 +3131,8 @@ nvm_uninstall_self() {
   if ! nvm_can_prompt; then
     nvm_echo 'A terminal is required to confirm removal. To uninstall nvm manually, resolve'
     nvm_echo 'the physical path of the installation:'
-    nvm_echo '  nvm_dir=$(CDPATH="" cd -P -- "$NVM_DIR" && pwd -P)'
+    nvm_echo '  nvm_dir=$(CDPATH="" cd -P -- "$NVM_DIR" && printf "%s/." "$PWD")'
+    nvm_echo '  nvm_dir=${nvm_dir%/.}'
     nvm_echo '  printf "%s\n" "$nvm_dir"'
     nvm_echo 'If resolution fails, stop. Verify that this is a dedicated installation directory'
     nvm_echo 'containing nvm.sh, nvm-exec, and bash_completion. Keep /, your home directory,'
@@ -5345,6 +5355,17 @@ nvm() {
     return
   fi
 
+  case "${KSH_VERSION-}" in
+    *' 93u+ '*)
+      # macOS ksh93u+ may crash when nvm unload unsets the active function.
+      if [ "$#" -eq 2 ] && [ "${1}" = uninstall ] && [ "${2}" = --self ] &&
+        [ "$(command uname -s)" = Darwin ]; then
+        nvm_err 'Cannot uninstall nvm in this shell. Load nvm in bash or zsh and run `nvm uninstall --self` there.'
+        return 1
+      fi
+    ;;
+  esac
+
   local NVM_DEFAULT_IFS
   NVM_DEFAULT_IFS=" $(nvm_echo t | command tr t \\t)
 "
@@ -7526,7 +7547,7 @@ nvm() {
         nvm_get_artifact_compression nvm_install_binary_extract nvm_extract_tarball \
         nvm_process_nvmrc nvm_process_nvmrc_content nvm_nvmrc_invalid_msg nvm_is_version_or_alias \
         nvm_write_nvmrc nvm_hash_reset \
-        nvm_prune nvm_can_prompt nvm_remove_installation nvm_uninstall_self \
+        nvm_prune nvm_can_prompt nvm_check_uninstall_home nvm_remove_installation nvm_uninstall_self \
         >/dev/null 2>&1
       unset NVM_NODEJS_ORG_MIRROR NVM_IOJS_ORG_MIRROR NVM_DIR \
         NVM_CD_FLAGS NVM_BIN NVM_INC NVM_MAKE_JOBS NVM_INSTALL_LOCK \

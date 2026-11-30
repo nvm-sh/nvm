@@ -1129,6 +1129,8 @@ error, and run `nvm uninstall --self` again to finish the removal.
 After removal, nvm unloads itself from the current shell and tells you which
 lines to remove from your shell startup files. Without a terminal, the command
 prints manual removal instructions and leaves the installation in place.
+If you use the ksh93u+ that ships with macOS, load nvm in bash or zsh and run
+`nvm uninstall --self` there.
 
 ### Manual Uninstall
 
@@ -1136,7 +1138,8 @@ First, resolve the physical path of your nvm installation. If `NVM_DIR` is a
 symlink, this follows it to the directory containing nvm and its managed versions.
 
 ```sh
-$ nvm_dir=$(CDPATH='' cd -P -- "${NVM_DIR:-$HOME/.nvm}" && pwd -P)
+$ nvm_dir=$(CDPATH='' cd -P -- "${NVM_DIR:-$HOME/.nvm}" && printf '%s/.' "$PWD")
+$ nvm_dir=${nvm_dir%/.}
 $ printf '%s\n' "$nvm_dir"
 ```
 

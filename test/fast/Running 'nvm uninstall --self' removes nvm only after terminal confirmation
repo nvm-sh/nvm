@@ -56,6 +56,22 @@ expect_output 'rm -rf -- "$nvm_dir"'
 expect_output 'shell startup files'
 check_loaded
 
+# Verify the printed resolver preserves trailing newlines in the physical path.
+(
+  SUFFIX="$(printf '\n\n.')"
+  MANUAL_DIR="${WORK}/manual install${SUFFIX%.}"
+  mkdir "${MANUAL_DIR}" "${WORK}/manual install"
+  for DIR in "${MANUAL_DIR}" "${WORK}/manual install"; do
+    cp "${INSTALL_DIR}/nvm.sh" "${INSTALL_DIR}/nvm-exec" "${INSTALL_DIR}/bash_completion" "${DIR}/"
+  done
+  NVM_DIR="${WORK}/manual link"
+  ln -s "${MANUAL_DIR}" "${NVM_DIR}"
+  nvm uninstall --self </dev/null > "${OUTPUT}" 2>&1
+  nvm_dir=''
+  eval "$(sed -n 's/^  \(nvm_dir=.*\)$/\1/p' "${OUTPUT}")" || die 'printed resolver failed'
+  [ "${nvm_dir}" = "${MANUAL_DIR}" ] || die 'printed resolver changed the installation path'
+)
+
 # A literal version alias named nvm still takes the regular uninstall path.
 . "${TEST_ROOT}/test/common.sh"
 make_fake_node v20.0.0 || die 'could not create a fake Node.js installation'
@@ -170,6 +186,30 @@ EOF
 )
 check_loaded
 
+# Redirect the home symlink into the installation while confirmation is pending.
+(
+  mkdir "${INSTALL_DIR}/new home"
+  printf '%s\n' 'keep this file' > "${INSTALL_DIR}/new home/keep"
+  ln -s "${HOME}" "${WORK}/moving home"
+  HOME="${WORK}/moving home"
+  nvm_err() {
+    if [ "$*" = 'Proceed? (y/N)' ]; then
+      rm "${HOME}" && ln -s "${INSTALL_DIR}/new home" "${HOME}" || die 'could not redirect HOME'
+    fi
+    nvm_echo "$@" >&2
+  }
+  STATUS=0
+  nvm uninstall --self > "${OUTPUT}" 2>&1 <<'EOF' || STATUS=$?
+yes
+EOF
+  [ "${STATUS}" -eq 1 ] || die 'accepted a HOME redirected into the installation'
+  expect_output 'Proceed? (y/N)'
+  expect_output 'installation directory contains or is $HOME'
+  [ -s "${HOME}/keep" ] || die 'deleted files from the redirected HOME'
+  [ ! -e "${INSTALL_DIR}/.nvm-uninstall-in-progress" ] || die 'started removal after HOME changed'
+)
+check_loaded
+
 # Simulate rm deleting some entries before encountering a permissions error.
 (
   cat > "${WORK}/bin/rm" <<'EOF'
@@ -234,6 +274,7 @@ expect_output 'shell startup files'
 [ -z "${NVM_DIR-}${NVM_BIN-}" ] || die 'nvm variables were left set'
 ! command -v nvm >/dev/null || die 'nvm is still loaded'
 ! command -v nvm_uninstall_self >/dev/null || die 'self-uninstall helper is still loaded'
+! command -v nvm_check_uninstall_home >/dev/null || die 'uninstall home check is still loaded'
 [ "${PATH}" = "${ORIGINAL_PATH}" ] || die 'PATH was not restored'
 [ ! -e "${WORK}/chpwd" ] || die 'a directory change ran a zsh hook'
 check_profile
