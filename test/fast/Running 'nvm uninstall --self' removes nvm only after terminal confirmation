@@ -47,7 +47,10 @@ yes
 EOF
 unset NVM_UNINSTALL_STATUS
 expect_output 'A terminal is required'
-expect_output 'nvm_dir="$NVM_DIR"'
+expect_output 'nvm_dir=$(CDPATH='
+expect_output 'cd -P -- "$NVM_DIR"'
+expect_output 'physical path'
+expect_output 'remove the link separately'
 expect_output 'nvm unload'
 expect_output 'rm -rf -- "$nvm_dir"'
 expect_output 'shell startup files'
@@ -123,12 +126,25 @@ EOF
   fi
   expect_output 'installation directory contains or is $HOME'
 
-  if nvm uninstall --self > "${OUTPUT}" 2>&1 <<'EOF'; then
+  for INVALID_HOME in unset '' . "${WORK}/missing"; do
+    if (
+      NVM_DIR="${HOME}"
+      if [ "${INVALID_HOME}" = unset ]; then
+        unset HOME
+      else
+        HOME="${INVALID_HOME}"
+      fi
+      nvm uninstall --self
+    ) > "${OUTPUT}" 2>&1 <<'EOF'; then
 yes
 EOF
-    die 'reported success when rm failed'
-  fi
-  expect_output 'Could not remove the entire nvm installation directory'
+      die "accepted unsafe HOME: ${INVALID_HOME}"
+    fi
+    expect_output 'unable to resolve $HOME as an absolute directory'
+    ! grep -F -- 'Proceed? (y/N)' "${OUTPUT}" || die 'prompted with an unsafe HOME'
+    ! grep -F -- 'unexpected rm' "${OUTPUT}" || die 'attempted removal with an unsafe HOME'
+  done
+
   check_loaded
 )
 
@@ -153,6 +169,56 @@ EOF
   mv "${WORK}/original" "${INSTALL_DIR}"
 )
 check_loaded
+
+# Simulate rm deleting some entries before encountering a permissions error.
+(
+  cat > "${WORK}/bin/rm" <<'EOF'
+#!/bin/sh
+for ENTRY do
+  case "${ENTRY}" in
+    ./nvm-exec | ./bash_completion) PATH="${ORIGINAL_PATH}" command rm -f -- "${ENTRY}" || exit 2 ;;
+  esac
+done
+printf '%s\n' 'simulated permission error' >&2
+exit 1
+EOF
+  export ORIGINAL_PATH
+  export PATH="${WORK}/bin:${PATH}"
+  if nvm uninstall --self > "${OUTPUT}" 2>&1 <<'EOF'; then
+yes
+EOF
+    die 'reported success after a partial removal'
+  fi
+  expect_output 'simulated permission error'
+  expect_output 'Could not remove the entire nvm installation directory'
+  expect_output 'again to finish removal'
+  [ ! -e "${INSTALL_DIR}/nvm-exec" ] || die 'the mock did not remove nvm-exec'
+  [ ! -e "${INSTALL_DIR}/bash_completion" ] || die 'the mock did not remove bash_completion'
+  [ -s "${INSTALL_DIR}/nvm.sh" ] || die 'nvm.sh was removed before finishing bulk removal'
+  check_loaded
+)
+rm "${WORK}/bin/rm"
+
+# A parent directory can deny rmdir even when its child is empty.
+(
+  cat > "${WORK}/bin/rmdir" <<'EOF'
+#!/bin/sh
+printf '%s\n' 'simulated parent directory permission error' >&2
+exit 1
+EOF
+  chmod +x "${WORK}/bin/rmdir"
+  export PATH="${WORK}/bin:${PATH}"
+  if nvm uninstall --self > "${OUTPUT}" 2>&1 <<'EOF'; then
+yes
+EOF
+    die 'reported success when rmdir failed'
+  fi
+  expect_output 'simulated parent directory permission error'
+  expect_output 'again to finish removal'
+  [ -d "${INSTALL_DIR}" ] && [ ! -e "${INSTALL_DIR}/nvm.sh" ] || die 'did not reach final directory removal'
+  [ "${NVM_DIR-}" = "${INSTALL_DIR}" ] && command -v nvm >/dev/null || die 'nvm was unloaded'
+  check_profile
+)
 
 export PATH="${MANAGED_BIN}:${ORIGINAL_PATH}"
 export NVM_BIN="${MANAGED_BIN}"

@@ -3026,14 +3026,18 @@ nvm_remove_installation() (
   set -- -P
   # zsh's -q skips chpwd hooks while checking the installation.
   if nvm_is_zsh; then set -- -q "$@"; fi
-  local NVM_HOME_DIR
-  NVM_HOME_DIR=''
-  if [ -n "${HOME-}" ]; then
-    NVM_HOME_DIR="$(CDPATH='' nvm_cd "$@" -- "${HOME}" >/dev/null 2>&1 && nvm_echo "${PWD}/.")" || {
-      nvm_err 'Cannot uninstall nvm: unable to resolve $HOME.'
+  case "${HOME-}" in
+    /*) ;;
+    *)
+      nvm_err 'Cannot uninstall nvm: unable to resolve $HOME as an absolute directory.'
       return 1
-    }
-  fi
+    ;;
+  esac
+  local NVM_HOME_DIR
+  NVM_HOME_DIR="$(CDPATH='' nvm_cd "$@" -- "${HOME}" >/dev/null 2>&1 && nvm_echo "${PWD}/.")" || {
+    nvm_err 'Cannot uninstall nvm: unable to resolve $HOME as an absolute directory.'
+    return 1
+  }
   if [ -L "${NVM_UNINSTALL_DIR}" ] || ! nvm_cd "$@" -- "${NVM_UNINSTALL_DIR}" 2>/dev/null; then
     nvm_err 'Cannot uninstall nvm: $NVM_DIR must name an existing directory and cannot be a symlink.'
     return 1
@@ -3046,11 +3050,19 @@ nvm_remove_installation() (
     ;;
   esac
 
-  if [ -n "${NVM_HOME_DIR}" ] && nvm_tree_contains_path "${NVM_UNINSTALL_DIR}" "${NVM_HOME_DIR}"; then
+  if nvm_tree_contains_path "${NVM_UNINSTALL_DIR}" "${NVM_HOME_DIR}"; then
     nvm_err 'Cannot uninstall nvm: the installation directory contains or is $HOME.'
     return 1
   fi
-  if [ . -ef / ] || ! [ -s nvm.sh ] || ! [ -f nvm-exec ] || ! [ -f bash_completion ]; then
+  local NVM_UNINSTALL_MARKER NVM_UNINSTALL_MARKED
+  NVM_UNINSTALL_MARKER='./.nvm-uninstall-in-progress'
+  NVM_UNINSTALL_MARKED=0
+  if [ ! -L "${NVM_UNINSTALL_MARKER}" ] && [ -f "${NVM_UNINSTALL_MARKER}" ] &&
+    [ "$(command cat "${NVM_UNINSTALL_MARKER}")" = 'nvm uninstall --self' ]; then
+    NVM_UNINSTALL_MARKED=1
+  fi
+  if [ . -ef / ] || { [ "${NVM_UNINSTALL_MARKED}" -eq 0 ] &&
+    { ! [ -f nvm.sh ] || ! [ -s nvm.sh ] || ! [ -f nvm-exec ] || ! [ -f bash_completion ]; }; }; then
     nvm_err 'Cannot uninstall nvm: $NVM_DIR does not point to a recognized nvm installation.'
     return 1
   fi
@@ -3073,22 +3085,53 @@ nvm_remove_installation() (
     nvm_err 'Cannot uninstall nvm: the installation directory changed during confirmation.'
     return 1
   fi
-  if ! command rm -rf "${NVM_UNINSTALL_DIR}"; then
-    nvm_err "Could not remove the entire nvm installation directory: ${NVM_UNINSTALL_DIR}"
-    return 1
+  # Keep proof of the confirmed uninstall until the other files are gone.
+  umask 077
+  set -C
+  if [ "${NVM_UNINSTALL_MARKED}" -eq 0 ]; then
+    if [ -e "${NVM_UNINSTALL_MARKER}" ] || [ -L "${NVM_UNINSTALL_MARKER}" ] ||
+      ! nvm_echo 'nvm uninstall --self' > "${NVM_UNINSTALL_MARKER}"; then
+      nvm_err "Could not record the uninstall in: ${NVM_UNINSTALL_DIR}"
+      return 1
+    fi
   fi
+  # Leave nvm.sh available to load in a new shell if bulk removal fails.
+  if command find . ! -name . -prune ! -path './nvm.sh' ! -path "${NVM_UNINSTALL_MARKER}" -exec rm -rf -- {} + &&
+    command rm -f -- ./nvm.sh &&
+    command rm -f -- "${NVM_UNINSTALL_MARKER}"; then
+    if [ ! -L "${NVM_UNINSTALL_DIR}" ] && [ . -ef "${NVM_UNINSTALL_DIR}" ] &&
+      command rmdir -- "${NVM_UNINSTALL_DIR}"; then
+      return 0
+    fi
+    # The parent directory can prevent rmdir even after every file was removed.
+    if ! [ -e "${NVM_UNINSTALL_MARKER}" ] && ! [ -L "${NVM_UNINSTALL_MARKER}" ]; then
+      nvm_echo 'nvm uninstall --self' > "${NVM_UNINSTALL_MARKER}" || {
+        nvm_err "Could not restore the uninstall marker in: ${NVM_UNINSTALL_DIR}"
+        return 1
+      }
+    fi
+  fi
+  nvm_err "Could not remove the entire nvm installation directory: ${NVM_UNINSTALL_DIR}"
+  nvm_err 'Resolve the error and run `nvm uninstall --self` again to finish removal.'
+  return 1
 )
 
 nvm_uninstall_self() {
   local NVM_UNINSTALL_STATUS
   NVM_UNINSTALL_STATUS=''
   if ! nvm_can_prompt; then
-    nvm_echo 'A terminal is required to confirm removal. To uninstall nvm manually,'
-    nvm_echo 'verify that $NVM_DIR points to your nvm installation and save any files'
-    nvm_echo 'and global package lists you want to keep. Then run:'
-    nvm_echo '  nvm_dir="$NVM_DIR"'
+    nvm_echo 'A terminal is required to confirm removal. To uninstall nvm manually, resolve'
+    nvm_echo 'the physical path of the installation:'
+    nvm_echo '  nvm_dir=$(CDPATH="" cd -P -- "$NVM_DIR" && pwd -P)'
+    nvm_echo '  printf "%s\n" "$nvm_dir"'
+    nvm_echo 'If resolution fails, stop. Verify that this is a dedicated installation directory'
+    nvm_echo 'containing nvm.sh, nvm-exec, and bash_completion. Keep /, your home directory,'
+    nvm_echo 'and its ancestors in place.'
+    nvm_echo 'If $NVM_DIR is a symlink, save its original path before unloading nvm.'
+    nvm_echo 'Save any files and global package lists you want to keep. Then run:'
     nvm_echo '  nvm unload'
     nvm_echo '  rm -rf -- "$nvm_dir"'
+    nvm_echo 'After deleting the target, remove the link separately with rm and no trailing slash.'
   else
     NVM_UNINSTALL_STATUS=0
     nvm_remove_installation || NVM_UNINSTALL_STATUS=$?

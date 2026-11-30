@@ -1120,9 +1120,11 @@ installed Node.js and io.js versions, global packages, aliases, cached downloads
 and `default-packages`. Save any files or package lists you want to keep before
 confirming.
 
-The command expects `NVM_DIR` to point to an absolute installation path. Use the
-manual steps below if your installation directory is a symlink or the command
-cannot verify it.
+The command requires absolute paths for `NVM_DIR` and `HOME` and checks that the
+installation directory doesn't contain your home directory. Use the manual steps
+below if your installation directory is a symlink or the command cannot verify
+it. If deletion fails partway through, keep the shell open, fix the reported
+error, and run `nvm uninstall --self` again to finish the removal.
 
 After removal, nvm unloads itself from the current shell and tells you which
 lines to remove from your shell startup files. Without a terminal, the command
@@ -1130,17 +1132,28 @@ prints manual removal instructions and leaves the installation in place.
 
 ### Manual Uninstall
 
-To remove `nvm` manually, execute the following:
-
-First, verify that `nvm_dir` points to your nvm installation and save any files
-you want to keep. Use `nvm unload` to remove the nvm command from your terminal
-session, then delete the installation directory.
+First, resolve the physical path of your nvm installation. If `NVM_DIR` is a
+symlink, this follows it to the directory containing nvm and its managed versions.
 
 ```sh
-$ nvm_dir="${NVM_DIR:-$HOME/.nvm}"
-$ nvm unload
-$ rm -rf "$nvm_dir"
+$ nvm_dir=$(CDPATH='' cd -P -- "${NVM_DIR:-$HOME/.nvm}" && pwd -P)
+$ printf '%s\n' "$nvm_dir"
 ```
+
+If resolution fails, stop. Verify that the printed path is a dedicated
+installation directory containing your `nvm.sh`, `nvm-exec`, and
+`bash_completion` files. Keep `/`, your home directory, and its ancestors in
+place. Save any files or global package lists you want to keep. If `NVM_DIR`
+is a symlink, save its original path. Then unload nvm and delete the verified
+directory.
+
+```sh
+$ nvm unload
+$ rm -rf -- "$nvm_dir"
+```
+
+If `NVM_DIR` was a symlink, remove the link separately with `rm` using its
+original path without a trailing slash.
 
 Edit `~/.bashrc` (or other shell resource config) and remove the lines below:
 
