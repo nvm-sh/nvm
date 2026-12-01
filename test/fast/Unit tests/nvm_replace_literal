@@ -1,0 +1,147 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+check () {
+  ACTUAL="$(nvm_replace_literal "$@")" || die "nvm_replace_literal >$*< exited nonzero"
+  [ "_${ACTUAL}" = "_${EXPECTED}" ] || die "nvm_replace_literal >$*<: got >${ACTUAL}<, expected >${EXPECTED}<"
+}
+
+NL='
+'
+
+EXPECTED='a-X-b'
+check 'a-foo-b' 'foo' 'X'
+
+EXPECTED='X X X'
+check 'foo foo foo' 'foo' 'X'
+
+EXPECTED='abc'
+check 'abc' 'xyz' 'X'
+
+EXPECTED='a  b'
+check 'a foo b' 'foo' ''
+
+EXPECTED='a  b'
+check 'a foo b' 'foo'
+
+EXPECTED='Xa'
+check 'aaa' 'aa' 'X'
+
+EXPECTED='aaaa'
+check 'aa' 'a' 'aa'
+
+EXPECTED='hello'
+check 'hello' '' 'X'
+
+EXPECTED='hello'
+check 'hello'
+
+ACTUAL="$(nvm_replace_literal '' 'foo' 'X'; echo .)"
+EXPECTED="$(printf '\n.')"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "empty input should print one newline: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+ACTUAL="$(nvm_replace_literal; echo .)"
+EXPECTED="$(printf '\n.')"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "no arguments should print one newline: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+ACTUAL="$(nvm_replace_literal "a${NL}" 'a' 'X'; echo .)"
+EXPECTED="$(printf 'X\n\n.')"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "trailing newline not preserved: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+ACTUAL="$(set -u; nvm_replace_literal 'hello'; echo "exit $?")"
+EXPECTED="$(printf 'hello\nexit 0')"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "one argument under set -u: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+ACTUAL="$(set -u; nvm_replace_literal 'a foo b' 'foo'; echo "exit $?")"
+EXPECTED="$(printf 'a  b\nexit 0')"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "two arguments under set -u: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+ACTUAL="$(set -u; nvm_replace_literal; echo "exit $?")"
+EXPECTED="$(printf '\nexit 0')"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "no arguments under set -u: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+EXPECTED="$(printf 'X\r')"
+check "$(printf 'a\r')" 'a' 'X'
+
+EXPECTED="$(printf 'a\r\nY')"
+check "$(printf 'a\r\nb\r')" "$(printf 'b\r')" 'Y'
+
+EXPECTED='X'
+check 'foo' 'foo' 'X'
+
+EXPECTED='bar baz'
+check 'foo baz' 'foo' 'bar'
+
+EXPECTED='Foo X FOO'
+check 'Foo foo FOO' 'foo' 'X'
+
+EXPECTED='X foo'
+check 'FOO foo' 'FOO' 'X'
+
+EXPECTED='  a  X  '
+check '  a  b  ' 'b' 'X'
+
+EXPECTED='XX x'
+check 'foo foo  x' 'foo ' 'X'
+
+EXPECTED='aX'
+check 'a b' ' b' 'X'
+
+EXPECTED='ab'
+check 'a.*b' '.*' ''
+
+EXPECTED='aZb'
+check 'a.*b' '.*' 'Z'
+
+EXPECTED='a[x]b'
+check 'a^$b' '^$' '[x]'
+
+EXPECTED='x&y'
+check 'xQy' 'Q' '&'
+
+EXPECTED='x\1y'
+check 'xQy' 'Q' '\1'
+
+EXPECTED='x\ny'
+check 'x\ty' '\t' '\n'
+
+EXPECTED='p/${HOME}/q'
+check 'p/h/m/q' 'h/m' '${HOME}'
+
+EXPECTED='-n -X'
+check '-n -e' '-e' '-X'
+
+EXPECTED='X'
+check '-n' '-n' 'X'
+
+EXPECTED='X'
+check '-e' '-e' 'X'
+
+EXPECTED='-n'
+check '-n' 'foo' 'X'
+
+EXPECTED="$(printf 'aXb\ncXd')"
+check "$(printf 'afoob\ncfood')" 'foo' 'X'
+
+ACTUAL="$(nvm_replace_literal "$(printf 'a\n\nb')" 'a' 'X'; echo .)"
+EXPECTED="$(printf 'X\n\nb\n.')"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "blank lines not preserved: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+ACTUAL="$(nvm_replace_literal 'foo' 'foo' 'X'; echo .)"
+EXPECTED="$(printf 'X\n.')"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "output does not end with exactly one newline: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+ACTUAL="$(echo 'from stdin' | nvm_replace_literal 'arg' 'arg' 'X')"
+[ "_${ACTUAL}" = "_X" ] || die "stdin was read: got >${ACTUAL}<, expected >X<"
+
+unset NVM_FROM NVM_TO
+nvm_replace_literal 'foo' 'foo' 'X' > /dev/null || die 'nvm_replace_literal exited nonzero'
+[ -z "${NVM_FROM+x}" ] || die "NVM_FROM leaked into the caller: >${NVM_FROM}<"
+[ -z "${NVM_TO+x}" ] || die "NVM_TO leaked into the caller: >${NVM_TO}<"
+
+ACTUAL="$(nvm_replace_literal 'foo' 'foo' 'X' 2>&1 >/dev/null)"
+[ -z "${ACTUAL}" ] || die "nvm_replace_literal wrote to stderr: >${ACTUAL}<"
