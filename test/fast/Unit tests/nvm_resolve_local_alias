@@ -1,0 +1,157 @@
+#!/bin/sh
+
+cleanup() {
+  unset -f nvm_resolve_alias nvm_is_installed_exact_version nvm_version
+  case "${TEST_DIR-}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create a temp dir'
+CALLS="${TEST_DIR}/calls"
+NL='
+'
+
+# Mocks: each records its call; outputs, stderr, and exit codes come from these variables.
+RESOLVED=''
+RESOLVE_ERR=''
+RESOLVE_CODE=0
+EXACT_ERR=''
+EXACT_CODE=1
+VERSION_OUT=''
+VERSION_ERR=''
+VERSION_CODE=0
+
+nvm_resolve_alias() {
+  echo "resolve_alias:$#:${1-}" >> "${CALLS}"
+  if [ -n "${RESOLVE_ERR}" ]; then
+    echo "${RESOLVE_ERR}" >&2
+  fi
+  if [ -n "${RESOLVED}" ]; then
+    echo "${RESOLVED}"
+  fi
+  return "${RESOLVE_CODE}"
+}
+nvm_is_installed_exact_version() {
+  echo "exact:$#:${1-}" >> "${CALLS}"
+  if [ -n "${EXACT_ERR}" ]; then
+    echo "${EXACT_ERR}" >&2
+  fi
+  return "${EXACT_CODE}"
+}
+nvm_version() {
+  echo "version:$#:${1-}" >> "${CALLS}"
+  if [ -n "${VERSION_ERR}" ]; then
+    echo "${VERSION_ERR}" >&2
+  fi
+  if [ -n "${VERSION_OUT}" ]; then
+    echo "${VERSION_OUT}"
+  fi
+  return "${VERSION_CODE}"
+}
+
+# run_case <args...>: calls the function directly, so OUT, CODE, and LOG reflect the caller's shell.
+# The x sentinel keeps trailing newlines in OUT and ERR.
+run_case() {
+  : > "${CALLS}"
+  nvm_resolve_local_alias "$@" > "${TEST_DIR}/out" 2> "${TEST_DIR}/err" && CODE=0 || CODE=$?
+  OUT="$(cat "${TEST_DIR}/out"; echo x)"
+  OUT="${OUT%x}"
+  ERR="$(cat "${TEST_DIR}/err"; echo x)"
+  ERR="${ERR%x}"
+  LOG="$(cat "${CALLS}")"
+}
+
+check() {
+  [ "_${CODE}" = "_${1}" ] || die "${5}: exit code: got >${CODE}<, expected >${1}<"
+  [ "_${OUT}" = "_${2}" ] || die "${5}: stdout: got >${OUT}<, expected >${2}<"
+  [ "_${ERR}" = "_${3}" ] || die "${5}: stderr: got >${ERR}<, expected >${3}<"
+  [ "_${LOG}" = "_${4}" ] || die "${5}: calls: got >${LOG}<, expected >${4}<"
+}
+
+RESOLVED='v1.2.3'
+RESOLVE_ERR='resolve warning'
+run_case
+check 1 '' '' '' 'no argument'
+
+run_case ''
+check 1 '' '' '' 'empty argument'
+
+RESOLVED=''
+RESOLVE_CODE=2
+run_case nonexistent
+check 2 '' "resolve warning${NL}" 'resolve_alias:1:nonexistent' 'unresolvable alias returns the nvm_resolve_alias exit code and its stderr'
+
+RESOLVE_ERR=''
+RESOLVE_CODE=7
+run_case nonexistent
+check 7 '' '' 'resolve_alias:1:nonexistent' 'unresolvable alias passes through any exit code'
+
+RESOLVE_CODE=0
+run_case empty
+check 0 '' '' 'resolve_alias:1:empty' 'empty successful resolution returns 0 with no output'
+
+RESOLVED='∞'
+RESOLVE_CODE=0
+run_case loopback
+check 0 "∞${NL}" '' 'resolve_alias:1:loopback' 'circular alias prints the infinity sign'
+
+RESOLVED='v1.2.3'
+RESOLVE_ERR='resolve warning'
+RESOLVE_CODE=0
+EXACT_CODE=0
+EXACT_ERR='exact warning'
+VERSION_ERR='version warning'
+run_case myalias
+check 0 "v1.2.3${NL}" "resolve warning${NL}exact warning${NL}" 'resolve_alias:1:myalias
+exact:1:v1.2.3' 'an exact installed version skips nvm_version'
+
+RESOLVE_ERR=''
+EXACT_CODE=1
+EXACT_ERR=''
+VERSION_OUT='v1.2.4'
+VERSION_CODE=0
+run_case myalias
+check 0 "v1.2.4${NL}" "version warning${NL}" 'resolve_alias:1:myalias
+exact:1:v1.2.3
+version:1:v1.2.3' 'a version that is not installed goes through nvm_version, stderr included'
+
+RESOLVED='--lts v20'
+VERSION_OUT='N/A'
+VERSION_ERR=''
+VERSION_CODE=3
+run_case flagged
+check 3 "N/A${NL}" '' 'resolve_alias:1:flagged
+exact:1:--lts v20
+version:1:--lts v20' 'the nvm_version output and exit code pass through'
+
+RESOLVED='v0.0.10'
+RESOLVE_CODE=2
+VERSION_OUT='v0.0.10'
+VERSION_CODE=0
+run_case stable
+check 0 "v0.0.10${NL}" '' 'resolve_alias:1:stable
+exact:1:v0.0.10
+version:1:v0.0.10' 'a nonzero nvm_resolve_alias exit code with output still resolves'
+
+RESOLVED='v1.2.3'
+RESOLVE_CODE=0
+EXACT_CODE=1
+VERSION_OUT='v1.2.3'
+VERSION_CODE=0
+run_case 'my alias * %s' extra
+check 0 "v1.2.3${NL}" '' 'resolve_alias:1:my alias * %s
+exact:1:v1.2.3
+version:1:v1.2.3' 'the first argument is passed through verbatim, and the rest ignored'
+
+NVM_VERSION='caller version'
+NVM_EXIT_CODE='caller exit code'
+run_case myalias
+[ "_${NVM_VERSION}" = '_caller version' ] || die "NVM_VERSION leaked: got >${NVM_VERSION}<, expected >caller version<"
+[ "_${NVM_EXIT_CODE}" = '_caller exit code' ] || die "NVM_EXIT_CODE leaked: got >${NVM_EXIT_CODE}<, expected >caller exit code<"
+
+cleanup
