@@ -1,0 +1,85 @@
+#!/bin/sh
+
+cleanup() {
+  unset -f nvm_echo_with_colors names
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+\. ../../common.sh
+
+names() {
+  set | command sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | command sort -u
+}
+
+BEFORE=''
+AFTER=''
+BEFORE="$(names)"
+nvm_err_with_colors 'x' 2>/dev/null
+AFTER="$(names)"
+[ "_${BEFORE}" = "_${AFTER}" ] || die "variables: got >${AFTER}<, expected >${BEFORE}<"
+
+ESC="$(printf '\033')"
+
+try_err nvm_err_with_colors '\033[0;35mMagenta\033[0m'
+EXPECTED="${ESC}[0;35mMagenta${ESC}[0m"
+[ "_${CAPTURED_STDERR}" = "_${EXPECTED}" ] || die "escape codes: got >${CAPTURED_STDERR}<, expected >${EXPECTED}<"
+[ "_${CAPTURED_EXIT_CODE}" = "_0" ] || die "escape codes: got exit code >${CAPTURED_EXIT_CODE}<, expected >0<"
+
+try nvm_err_with_colors '\033[0;35mMagenta\033[0m'
+[ "_${CAPTURED_STDOUT}" = "_" ] || die "stdout: got >${CAPTURED_STDOUT}<, expected nothing"
+[ "_${CAPTURED_EXIT_CODE}" = "_0" ] || die "stdout: got exit code >${CAPTURED_EXIT_CODE}<, expected >0<"
+
+OUTPUT="$(nvm_err_with_colors 'a line' 2>&1 >/dev/null; echo .)"
+EXPECTED="a line
+."
+[ "_${OUTPUT}" = "_${EXPECTED}" ] || die "trailing newline: got >${OUTPUT}<, expected >${EXPECTED}<"
+
+OUTPUT="$(nvm_err_with_colors 2>&1 >/dev/null; echo .)"
+EXPECTED="
+."
+[ "_${OUTPUT}" = "_${EXPECTED}" ] || die "no arguments: got >${OUTPUT}<, expected >${EXPECTED}<"
+
+OUTPUT="$(nvm_err_with_colors '' 2>&1 >/dev/null; echo .)"
+[ "_${OUTPUT}" = "_${EXPECTED}" ] || die "empty argument: got >${OUTPUT}<, expected >${EXPECTED}<"
+
+try_err nvm_err_with_colors 'one' '' 'two  three' 'four'
+EXPECTED='one  two  three four'
+[ "_${CAPTURED_STDERR}" = "_${EXPECTED}" ] || die "multiple arguments: got >${CAPTURED_STDERR}<, expected >${EXPECTED}<"
+
+try_err nvm_err_with_colors 'tab\there\nnext\\done'
+EXPECTED="$(printf 'tab\there\nnext\\done')"
+[ "_${CAPTURED_STDERR}" = "_${EXPECTED}" ] || die "backslash escapes: got >${CAPTURED_STDERR}<, expected >${EXPECTED}<"
+
+try_err nvm_err_with_colors '100%d %s' '-n' '*'
+EXPECTED='100%d %s -n *'
+[ "_${CAPTURED_STDERR}" = "_${EXPECTED}" ] || die "literal characters: got >${CAPTURED_STDERR}<, expected >${EXPECTED}<"
+
+nvm_err_with_colors 'an error' 2>&- || die "stderr closed: exited with code $?"
+OUTPUT="$(nvm_err_with_colors 'an error' 2>&-)"
+[ "_${OUTPUT}" = "_" ] || die "stderr closed: got stdout >${OUTPUT}<, expected nothing"
+
+nvm_echo_with_colors() {
+  echo "mock: $*"
+  return 3
+}
+
+try_err nvm_err_with_colors 'failing'
+[ "_${CAPTURED_STDERR}" = "_mock: failing" ] || die "failing printer: got >${CAPTURED_STDERR}<, expected >mock: failing<"
+[ "_${CAPTURED_EXIT_CODE}" = "_0" ] || die "failing printer: got exit code >${CAPTURED_EXIT_CODE}<, expected >0<"
+
+try nvm_err_with_colors 'failing'
+[ "_${CAPTURED_STDOUT}" = "_" ] || die "failing printer: got stdout >${CAPTURED_STDOUT}<, expected nothing"
+
+nvm_echo_with_colors() {
+  SIDE_EFFECT=leaked
+}
+
+unset SIDE_EFFECT
+nvm_err_with_colors 'x'
+[ "_${SIDE_EFFECT-unset}" = "_unset" ] || die "side effect: got >${SIDE_EFFECT-}<, expected the printer to run in a subshell"
+
+cleanup
