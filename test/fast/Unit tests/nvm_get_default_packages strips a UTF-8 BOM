@@ -1,0 +1,51 @@
+#!/bin/sh
+
+die () { echo "$@" ; cleanup ; exit 1; }
+cleanup () {
+  rm -rf "${NVM_DIR}"
+  NVM_DIR="${ORIG_NVM_DIR}"
+}
+
+: nvm.sh
+\. ../../../nvm.sh
+
+ORIG_NVM_DIR="${NVM_DIR}"
+NVM_DIR="$(mktemp -d)"
+FILE="${NVM_DIR}/default-packages"
+mkdir "${NVM_DIR}/bin"
+
+# the leading space after a skipped first line is not what's under test
+expect_packages () {
+  for AWK_IMPL in awk mawk gawk; do
+    AWK_PATH="$(command -v "${AWK_IMPL}")" || continue
+    ln -sf "${AWK_PATH}" "${NVM_DIR}/bin/awk"
+    for LOCALE in C en_US.UTF-8 C.UTF-8; do
+      DEFAULT_PKGS="$(LC_ALL="${LOCALE}" PATH="${NVM_DIR}/bin:${PATH}" nvm_get_default_packages)" \
+        || die "${1} (${AWK_IMPL}, ${LOCALE}): failed"
+      DEFAULT_PKGS="${DEFAULT_PKGS# }"
+      [ "${DEFAULT_PKGS}" = "${2}" ] || die "${1} (${AWK_IMPL}, ${LOCALE}): expected >${2}<; got >${DEFAULT_PKGS}<"
+    done
+  done
+}
+
+printf '\357\273\277rimraf\r\nobject-inspect@1.0.2\r\n' > "${FILE}"
+expect_packages 'BOM with CRLF line endings' 'rimraf object-inspect@1.0.2'
+
+printf '\357\273\277# commented-package\nrimraf\n' > "${FILE}"
+expect_packages 'BOM before a comment' 'rimraf'
+
+printf '\357\273\277  rimraf  \n' > "${FILE}"
+expect_packages 'BOM before blanks' 'rimraf'
+
+printf '\357\273\277\nrimraf\n' > "${FILE}"
+expect_packages 'BOM alone on the first line' 'rimraf'
+
+printf 'rimraf\n\357\273\277mkdirp\n' > "${FILE}"
+expect_packages 'BOM after the first line' "rimraf $(printf '\357\273\277')mkdirp"
+
+printf '\357\273\277rimraf mkdirp\n' > "${FILE}"
+ERROR="$(nvm_get_default_packages 2>&1 >/dev/null)" && die 'expected a line with two values after a BOM to be rejected'
+EXPECTED_ERROR="Only one package per line is allowed in \`${FILE}\`. Please remove any lines with multiple space-separated values."
+[ "${ERROR}" = "${EXPECTED_ERROR}" ] || die "expected >${EXPECTED_ERROR}<; got >${ERROR}<"
+
+cleanup

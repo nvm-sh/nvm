@@ -7529,7 +7529,8 @@ nvm_get_default_packages() {
   local NVM_DEFAULT_PACKAGE_FILE
   NVM_DEFAULT_PACKAGE_FILE="${NVM_DIR}/default-packages"
   if [ -f "${NVM_DEFAULT_PACKAGE_FILE}" ]; then
-    command awk '
+    LC_ALL=C command awk '
+      NR == 1 { sub(/^\357\273\277/, "") }          # Strip a UTF-8 BOM at the start of the file
       { sub(/\r$/, "") }                            # Strip CRLF line endings
       { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }    # Strip leading and trailing blanks
       /^[ \t]*#/ { next }                           # Skip lines that begin with #
