@@ -5192,23 +5192,106 @@ nvm_ls_cached() {
     | nvm_sort_versions
 }
 
+# args: version, skip binary (1 to skip), skip source (1 to skip)
+# Succeeds if a cached archive of the version can be installed on this platform.
+nvm_is_offline_installable() {
+  local VERSION
+  VERSION="${1-}"
+  local FLAVOR
+  FLAVOR='node'
+  if nvm_is_iojs_version "${VERSION}"; then
+    FLAVOR='iojs'
+  fi
+  local NVM_OS
+  NVM_OS="$(nvm_get_os)"
+  # as in `nvm install`: no binaries on the BSDs or for some versions on SunOS, and no source builds on Windows
+  if [ "${2-}" != 1 ]; then
+    case "${NVM_OS}" in
+      freebsd | openbsd) ;;
+      *)
+        if { [ "${NVM_OS}" != 'sunos' ] || nvm_has_solaris_binary "${VERSION}"; } \
+          && nvm_is_cached_artifact "$(NVM_OFFLINE=1 nvm_download_artifact "${FLAVOR}" binary std "$(nvm_strip_iojs_prefix "${VERSION}")" 2>/dev/null)"; then
+          return 0
+        fi
+      ;;
+    esac
+  fi
+  [ "${3-}" != 1 ] && [ "${NVM_OS}" != 'win' ] \
+    && nvm_is_cached_artifact "$(NVM_OFFLINE=1 nvm_download_artifact "${FLAVOR}" source std "$(nvm_strip_iojs_prefix "${VERSION}")" 2>/dev/null)"
+}
+
 # args: pattern
+# Lists the cached versions a pattern covers, oldest first.
+# Aliases resolve first, but the flags they store do not apply.
+nvm_offline_cache_candidates() {
+  local PATTERN
+  PATTERN="${1-}"
+  if [ -z "${PATTERN}" ]; then
+    # an empty pattern is the current version, not every cached one
+    return 0
+  fi
+  PATTERN="$(nvm_resolve_alias "${PATTERN}" 2>/dev/null)" || PATTERN="${1}"
+  case "${PATTERN}" in
+    node | node-)
+      PATTERN="$(nvm_resolve_alias stable 2>/dev/null)" || PATTERN='stable'
+    ;;
+  esac
+  case "${PATTERN}" in
+    stable | unstable)
+      # as in `nvm_print_implicit_alias`, only pre-1.0 odd minor node versions are unstable
+      nvm_ls_cached '' | command awk -F. -v requested="${PATTERN}" '
+        /^v[0-9]+[.]/ && (requested == "stable") == ($1 != "v0" || $2 % 2 == 0)
+      '
+    ;;
+    iojs) nvm_ls_cached 'iojs-' ;;
+    *) nvm_ls_cached "${PATTERN}" ;;
+  esac
+}
+
+# args: pattern, minimum version, skip binary (1 to skip), skip source (1 to skip)
 # Resolves a version pattern to a single version using only locally
 # installed versions and cached downloads. No network access.
 nvm_offline_version() {
   local PATTERN
   PATTERN="${1-}"
+  local NVM_MIN_VERSION
+  NVM_MIN_VERSION="${2-}"
 
   # First try locally installed versions
   local VERSION
   VERSION="$(nvm_version "${PATTERN}")"
-  if [ "_${VERSION}" != '_N/A' ]; then
+  if [ "_${VERSION}" != '_N/A' ] && { [ -z "${NVM_MIN_VERSION}" ] || ! nvm_is_below_min_version "${VERSION}" "${NVM_MIN_VERSION}"; }; then
     nvm_echo "${VERSION}"
     return 0
   fi
 
-  # Then try cached downloads
-  VERSION="$(nvm_ls_cached "${PATTERN}" | command tail -1)"
+  if [ -z "${NVM_MIN_VERSION}" ]; then
+    # Then try cached downloads
+    VERSION="$(nvm_ls_cached "${PATTERN}" | command tail -1)"
+  else
+    # Then the newest cached version that meets the minimum and can be installed
+    local NVM_CANDIDATES
+    NVM_CANDIDATES="$(nvm_offline_cache_candidates "${PATTERN}")"
+    local NVM_CANDIDATE
+    while IFS= read -r NVM_CANDIDATE; do
+      if nvm_is_offline_installable "${NVM_CANDIDATE}" "${3-}" "${4-}"; then
+        nvm_echo "${NVM_CANDIDATE}"
+        return 0
+      fi
+    done <<EOF_CANDIDATES
+$(nvm_filter_min_versions "${NVM_MIN_VERSION}" "${NVM_CANDIDATES}" | command awk 'NF { v[++n] = $0 } END { while (n) print v[n--] }')
+EOF_CANDIDATES
+
+    # an installed version below the minimum lets the caller explain why it was rejected
+    if [ "_${VERSION}" != '_N/A' ]; then
+      nvm_echo "${VERSION}"
+      return 0
+    fi
+
+    # otherwise, the newest cached match, so the caller can report why it cannot be used
+    VERSION="$(nvm_echo "${NVM_CANDIDATES}" | command tail -1)"
+  fi
+
   if [ -n "${VERSION}" ]; then
     nvm_echo "${VERSION}"
     return 0
@@ -5826,7 +5909,7 @@ nvm() {
             return 3
           fi
         fi
-        NVM_VERSION="$(nvm_offline_version "${NVM_OFFLINE_PATTERN}")"
+        NVM_VERSION="$(nvm_offline_version "${NVM_OFFLINE_PATTERN}" "${NVM_MIN_VERSION}" "${NVM_nobinary}" "${NVM_nosource}")"
         NVM_EXIT_CODE="$?"
       else
         NVM_VERSION="$(NVM_VERSION_ONLY=true NVM_LTS="${NVM_LTS_TARGET-}" nvm_remote_version "${NVM_provided_version}")"
@@ -7382,6 +7465,7 @@ nvm() {
         nvm_num_version_groups nvm_format_version nvm_ensure_version_prefix \
         nvm_normalize_version nvm_is_valid_version nvm_normalize_lts \
         nvm_ensure_version_installed nvm_cache_dir nvm_ls_cached nvm_offline_version \
+        nvm_offline_cache_candidates nvm_is_offline_installable \
         nvm_version_path nvm_alias_path nvm_version_dir \
         nvm_find_nvmrc nvm_find_up nvm_find_project_dir nvm_tree_contains_path \
         nvm_version_greater nvm_version_greater_than_or_equal_to \

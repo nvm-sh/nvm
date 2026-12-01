@@ -1,0 +1,74 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup() { [ -z "${TEST_DIR}" ] || command rm -rf "${TEST_DIR}"; }
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+unset NVM_ONLY NVM_ONLY_SELECTED
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TEST_DIR}"
+export NVM_DIR
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+nvm_get_os() { nvm_echo linux; }
+nvm_get_arch() { nvm_echo x64; }
+
+for CACHED in node-v0.10.1 node-v0.11.1 node-v0.12.1 node-v22.11.0 node-v22.12.0 node-v24.0.0 iojs-v3.3.1 iojs-v2.5.0; do
+  command mkdir -p "$(nvm_cache_dir)/src/${CACHED}" || die "could not cache ${CACHED}"
+done
+
+NL='
+'
+assert_candidates() {
+  local ACTUAL
+  ACTUAL="$(nvm_offline_cache_candidates "$1")"
+  [ "_${ACTUAL}" = "_$2" ] || die "candidates for '$1': expected >$2<, got >${ACTUAL}<"
+}
+
+assert_candidates '' ''
+assert_candidates current ''
+assert_candidates system ''
+assert_candidates 22 "v22.11.0${NL}v22.12.0"
+assert_candidates v22.12 'v22.12.0'
+assert_candidates 23 ''
+
+# Pre-1.0 odd minor versions are unstable; every later version, even an odd minor, is stable.
+STABLE="v0.10.1${NL}v0.12.1${NL}v22.11.0${NL}v22.12.0${NL}v24.0.0"
+for PATTERN in stable node node-; do
+  assert_candidates "${PATTERN}" "${STABLE}"
+done
+assert_candidates unstable 'v0.11.1'
+
+for PATTERN in iojs iojs- iojs-v3; do
+  case "${PATTERN}" in
+    iojs-v3) EXPECTED='iojs-v3.3.1' ;;
+    *) EXPECTED="iojs-v2.5.0${NL}iojs-v3.3.1" ;;
+  esac
+  assert_candidates "${PATTERN}" "${EXPECTED}"
+done
+
+# Aliases resolve first, even when their name looks like a version.
+nvm alias team 22 >/dev/null || die 'could not create alias'
+nvm alias 23 team >/dev/null || die 'could not create numeric alias'
+nvm alias recommended node >/dev/null || die 'could not create node alias'
+nvm alias legacy iojs >/dev/null || die 'could not create iojs alias'
+assert_candidates team "v22.11.0${NL}v22.12.0"
+assert_candidates 23 "v22.11.0${NL}v22.12.0"
+assert_candidates recommended "${STABLE}"
+assert_candidates legacy "iojs-v2.5.0${NL}iojs-v3.3.1"
+
+# A stored stable alias takes precedence, including through node.
+nvm alias stable 22.12 >/dev/null || die 'could not create stable alias'
+for PATTERN in stable node node- recommended; do
+  assert_candidates "${PATTERN}" 'v22.12.0'
+done
+nvm alias unstable 24 >/dev/null || die 'could not create unstable alias'
+assert_candidates unstable 'v24.0.0'
+
+# The cache cannot apply the flags an alias stores.
+nvm alias flagged --lts 22 >/dev/null || die 'could not create flagged alias'
+assert_candidates flagged ''

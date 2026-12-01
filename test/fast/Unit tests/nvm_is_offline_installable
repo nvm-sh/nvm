@@ -1,0 +1,91 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup() { [ -z "${TEST_DIR}" ] || command rm -rf "${TEST_DIR}"; }
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TEST_DIR}"
+export NVM_DIR
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+# Mock the platform, not archive lookup.
+nvm_get_os() { nvm_echo "${TEST_OS}"; }
+nvm_get_arch() { nvm_echo x64; }
+nvm_download() {
+  nvm_echo unexpected > "${TEST_DIR}/network-attempted"
+  return 1
+}
+
+cache_archive() {
+  local SLUG
+  SLUG="$(nvm_get_download_slug "$1" "$2" "$3")" || return $?
+  local COMPRESSION
+  COMPRESSION="$(nvm_get_artifact_compression "$3")" || return $?
+  local CACHE_SUBDIR
+  case "$2" in binary) CACHE_SUBDIR=bin ;; source) CACHE_SUBDIR=src ;; esac
+  local ARCHIVE_DIR
+  ARCHIVE_DIR="$(nvm_cache_dir)/${CACHE_SUBDIR}/${SLUG}"
+  command mkdir -p "${ARCHIVE_DIR}" && nvm_echo placeholder > "${ARCHIVE_DIR}/${SLUG}.${COMPRESSION}"
+}
+
+assert_installable() {
+  nvm_is_offline_installable "$@" || die "${TEST_OS}: expected $* to be installable"
+}
+
+assert_not_installable() {
+  ! nvm_is_offline_installable "$@" || die "${TEST_OS}: expected $* not to be installable"
+}
+
+TEST_OS=linux
+assert_not_installable v22.10.0
+assert_not_installable ''
+command mkdir -p "$(nvm_cache_dir)/bin/node-v22.10.0-linux-x64" "$(nvm_cache_dir)/src/node-v22.10.0"
+assert_not_installable v22.10.0
+
+cache_archive node binary v22.11.0 || die 'could not cache binary'
+assert_installable v22.11.0
+assert_installable v22.11.0 0 1
+assert_not_installable v22.11.0 1 0
+
+cache_archive node source v22.12.0 || die 'could not cache source'
+assert_installable v22.12.0
+assert_installable v22.12.0 1 0
+assert_not_installable v22.12.0 0 1
+
+cache_archive iojs source v3.3.1 || die 'could not cache io.js source'
+assert_installable iojs-v3.3.1
+assert_not_installable v3.3.1
+
+# Windows has no source builds.
+TEST_OS=win
+cache_archive node binary v22.13.0 || die 'could not cache Windows binary'
+cache_archive node source v22.13.0 || die 'could not cache Windows source'
+assert_installable v22.13.0
+assert_not_installable v22.13.0 1 0
+
+# The BSDs have no binaries, even if a cache has been preseeded.
+for TEST_OS in freebsd openbsd; do
+  case "${TEST_OS}" in freebsd) VERSION=v22.14.0 ;; openbsd) VERSION=v22.15.0 ;; esac
+  cache_archive node binary "${VERSION}" || die "could not cache ${TEST_OS} binary"
+  assert_not_installable "${VERSION}"
+  cache_archive node source "${VERSION}" || die "could not cache ${TEST_OS} source"
+  assert_installable "${VERSION}"
+  assert_not_installable "${VERSION}" 0 1
+done
+
+# Solaris has no binaries for io.js releases before 3.3.1, but other platforms do.
+TEST_OS=linux
+cache_archive iojs binary v3.2.0 || die 'could not cache io.js binary'
+assert_installable iojs-v3.2.0 0 1
+TEST_OS=sunos
+cache_archive iojs binary v3.2.0 || die 'could not cache Solaris io.js binary'
+assert_not_installable iojs-v3.2.0
+cache_archive iojs binary v3.3.1 || die 'could not cache supported Solaris binary'
+assert_installable iojs-v3.3.1 0 1
+
+[ ! -e "${TEST_DIR}/network-attempted" ] || die 'unexpected network access'
