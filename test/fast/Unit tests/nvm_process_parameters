@@ -1,0 +1,85 @@
+#!/bin/sh
+
+cleanup () {
+  case "${TEST_DIR-}" in /*) rm -rf "${TEST_DIR}" ;; esac
+  unset -f nvm_auto expect_mode
+  unset NVM_AUTO_MODE AUTO_CALLS AUTO_ARGC AUTO_ARG AUTO_EXIT AUTO_PRINT EXPECTED_MODE EXIT_CODE OUTPUT TEST_DIR
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+TEST_DIR="$(mktemp -d)" || die 'mktemp failed'
+
+nvm_auto () {
+  AUTO_CALLS="${AUTO_CALLS}x"
+  AUTO_ARGC="$#"
+  AUTO_ARG="$1"
+  if [ -n "${AUTO_PRINT-}" ]; then
+    echo "auto out: $1"
+    echo "auto err: $1" >&2
+  fi
+  return "${AUTO_EXIT:-0}"
+}
+
+expect_mode () {
+  EXPECTED_MODE="$1"
+  shift
+  AUTO_CALLS=''
+  AUTO_ARGC=''
+  AUTO_ARG=''
+  nvm_process_parameters "$@" > "${TEST_DIR}/output" 2>&1 || die "nvm_process_parameters $* failed: >$?<"
+  OUTPUT="$(cat "${TEST_DIR}/output")"
+  [ "_${OUTPUT}" = "_" ] || die "nvm_process_parameters $*: unexpected output: got >${OUTPUT}<, expected ><"
+  [ "_${AUTO_CALLS}" = "_x" ] || die "nvm_process_parameters $*: nvm_auto calls: got >${AUTO_CALLS}<, expected >x<"
+  [ "_${AUTO_ARGC}" = "_1" ] || die "nvm_process_parameters $*: nvm_auto argc: got >${AUTO_ARGC}<, expected >1<"
+  [ "_${AUTO_ARG}" = "_${EXPECTED_MODE}" ] || die "nvm_process_parameters $*: got >${AUTO_ARG}<, expected >${EXPECTED_MODE}<"
+}
+
+unset NVM_AUTO_MODE AUTO_EXIT AUTO_PRINT
+
+expect_mode use
+expect_mode install --install
+expect_mode none --no-use
+expect_mode use --foo
+expect_mode use ''
+expect_mode use '--install=1'
+expect_mode use '--no-use '
+expect_mode use '--install --no-use'
+expect_mode use -- install
+expect_mode use '*'
+expect_mode use -i
+expect_mode use -n
+expect_mode use --use
+expect_mode use --no-install
+expect_mode use --NO-USE
+expect_mode use --INSTALL
+expect_mode install --install --use
+expect_mode install --foo --install bar
+expect_mode none '' --no-use ''
+expect_mode none --install --no-use
+expect_mode install --no-use --install
+expect_mode none --no-use --no-use
+
+[ -z "${NVM_AUTO_MODE+x}" ] || die "NVM_AUTO_MODE leaked: >${NVM_AUTO_MODE}<"
+
+NVM_AUTO_MODE=none
+expect_mode use
+[ "_${NVM_AUTO_MODE}" = "_none" ] || die "caller's NVM_AUTO_MODE not restored: got >${NVM_AUTO_MODE}<, expected >none<"
+unset NVM_AUTO_MODE
+
+AUTO_PRINT=1
+nvm_process_parameters --install > "${TEST_DIR}/stdout" 2> "${TEST_DIR}/stderr" || die "nvm_process_parameters --install with output failed: >$?<"
+OUTPUT="$(cat "${TEST_DIR}/stdout")"
+[ "_${OUTPUT}" = "_auto out: install" ] || die "nvm_auto stdout not passed through: got >${OUTPUT}<, expected >auto out: install<"
+OUTPUT="$(cat "${TEST_DIR}/stderr")"
+[ "_${OUTPUT}" = "_auto err: install" ] || die "nvm_auto stderr not passed through: got >${OUTPUT}<, expected >auto err: install<"
+unset AUTO_PRINT
+
+AUTO_EXIT=3
+nvm_process_parameters --install
+EXIT_CODE="$?"
+[ "_${EXIT_CODE}" = "_3" ] || die "nvm_auto exit status not propagated: got >${EXIT_CODE}<, expected >3<"
+
+cleanup
