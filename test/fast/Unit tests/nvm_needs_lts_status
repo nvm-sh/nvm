@@ -1,0 +1,63 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+expect () {
+  EXPECTED_CODE="${1}"
+  shift
+  OUTPUT="$(nvm_needs_lts_status "$@" 2>&1)"
+  CODE=$?
+  [ "_${CODE}" = "_${EXPECTED_CODE}" ] || die "nvm_needs_lts_status $*: got exit code >${CODE}<, expected >${EXPECTED_CODE}<"
+  [ "_${OUTPUT}" = "_" ] || die "nvm_needs_lts_status $*: got output >${OUTPUT}<, expected none"
+}
+
+unset NVM_ONLY NVM_ONLY_SELECTED
+
+expect 0 lts
+expect 0 non-lts
+expect 0 'lts,iojs'
+expect 0 'iojs,lts'
+expect 0 'iojs,non-lts'
+expect 0 'non-lts,iojs'
+expect 0 'lts,lts'
+expect 0 'non-lts,non-lts'
+expect 0 ',lts,'
+expect 0 'iojs,lts,alpha'
+
+expect 1 'lts,non-lts'
+expect 1 'non-lts,lts'
+expect 1 'lts,non-lts,iojs'
+expect 1 'iojs,non-lts,alpha,lts'
+expect 1 iojs
+expect 1 alpha
+expect 1 'iojs,alpha'
+expect 1 ''
+expect 1
+expect 1 LTS
+expect 1 NON-LTS
+expect 1 ltsx
+expect 1 xlts
+expect 1 'lts-x'
+expect 1 'non-ltsx'
+expect 1 'lts iojs'
+expect 1 '*'
+expect 1 'lts*'
+expect 1 '[l]ts'
+expect 1 ',,'
+
+nvm_needs_lts_status 'iojs,lts' || die 'direct call: expected success'
+if nvm_needs_lts_status 'lts,non-lts'; then
+  die 'direct call: expected failure'
+fi
+
+NVM_ONLY=lts
+NVM_ONLY_SELECTED=non-lts
+expect 1 iojs
+expect 1 'lts,non-lts'
+NVM_ONLY='lts,non-lts'
+NVM_ONLY_SELECTED='lts,non-lts'
+expect 0 lts
+unset NVM_ONLY NVM_ONLY_SELECTED
