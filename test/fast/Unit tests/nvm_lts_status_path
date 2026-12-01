@@ -1,0 +1,87 @@
+#!/bin/sh
+
+cleanup () {
+  case "${TEST_DIR-}" in /*) rm -rf "${TEST_DIR}" ;; esac
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create temp dir'
+
+check () {
+  NVM_DIR="$1"
+  EXPECTED="$2"
+  OUTPUT="$(nvm_lts_status_path; echo "exit $?")"
+  [ "_${OUTPUT}" = "_${EXPECTED}
+exit 0" ] || die "nvm_lts_status_path with NVM_DIR >$1<: got >${OUTPUT}<, expected >${EXPECTED}< and exit 0"
+}
+
+check '/some/nvm' '/some/nvm/.lts-status'
+check '/a  dir/with spaces' '/a  dir/with spaces/.lts-status'
+check '/x/$HOME/\n\\t/%s/-n' '/x/$HOME/\n\\t/%s/-n/.lts-status'
+check '-n' '-n/.lts-status'
+check '~/nvm' '~/nvm/.lts-status'
+
+mkdir "${TEST_DIR}/sub" || die 'unable to create glob target'
+: > "${TEST_DIR}/sub/.lts-status" || die 'unable to create glob target'
+check "${TEST_DIR}/*" "${TEST_DIR}/*/.lts-status"
+
+mkdir "${TEST_DIR}/real" || die 'unable to create symlink target'
+ln -s "${TEST_DIR}/real" "${TEST_DIR}/link" || die 'unable to create symlink'
+check "${TEST_DIR}/link" "${TEST_DIR}/link/.lts-status"
+
+NVM_DIR='/some/nvm'
+OUTPUT="$(nvm_lts_status_path extra 'args are ignored'; echo "exit $?")"
+[ "_${OUTPUT}" = "_/some/nvm/.lts-status
+exit 0" ] || die "nvm_lts_status_path with arguments: got >${OUTPUT}<, expected >/some/nvm/.lts-status< and exit 0"
+
+NVM_DIR="${TEST_DIR}/missing/nvm"
+STDERR="$(nvm_lts_status_path 2>&1 >/dev/null)"
+[ "_${STDERR}" = "_" ] || die "nvm_lts_status_path should print nothing to stderr, got >${STDERR}<"
+[ ! -e "${TEST_DIR}/missing" ] || die "nvm_lts_status_path should not create >${TEST_DIR}/missing<"
+
+mkdir "${TEST_DIR}/nvm" || die 'unable to create NVM_DIR'
+unset NVM_DIR
+NVM_DIR="${TEST_DIR}/nvm"
+ORIG_PWD="$(pwd)"
+ORIG_IFS="${IFS}"
+ORIG_OPTS="$-"
+unset NVM_LTS_STATUS_PATH
+OUTPUT=''
+LISTING=''
+VARS_FILE="${TEST_DIR}/vars"
+ENV_FILE="${TEST_DIR}/env"
+set | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u > "${VARS_FILE}.before"
+env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u > "${ENV_FILE}.before"
+
+nvm_lts_status_path > "${TEST_DIR}/out" || die 'nvm_lts_status_path should exit 0'
+
+[ "_${IFS}" = "_${ORIG_IFS}" ] || { IFS="${ORIG_IFS}"; die 'nvm_lts_status_path changed IFS'; }
+[ "_$-" = "_${ORIG_OPTS}" ] || die "nvm_lts_status_path changed shell options: got >$-<, expected >${ORIG_OPTS}<"
+set | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u > "${VARS_FILE}.after"
+env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u > "${ENV_FILE}.after"
+VARS_BEFORE="$(cat "${VARS_FILE}.before")"
+VARS_AFTER="$(cat "${VARS_FILE}.after")"
+[ "_${VARS_AFTER}" = "_${VARS_BEFORE}" ] || die "nvm_lts_status_path changed the set of shell variables: got >${VARS_AFTER}<, expected >${VARS_BEFORE}<"
+ENV_BEFORE="$(cat "${ENV_FILE}.before")"
+ENV_AFTER="$(cat "${ENV_FILE}.after")"
+[ "_${ENV_AFTER}" = "_${ENV_BEFORE}" ] || die "nvm_lts_status_path changed the set of exported variables: got >${ENV_AFTER}<, expected >${ENV_BEFORE}<"
+OUTPUT="$(cat "${TEST_DIR}/out")"
+[ "_${OUTPUT}" = "_${TEST_DIR}/nvm/.lts-status" ] || die "nvm_lts_status_path direct call: got >${OUTPUT}<, expected >${TEST_DIR}/nvm/.lts-status<"
+[ "_${NVM_DIR-unset}" = "_${TEST_DIR}/nvm" ] || die "nvm_lts_status_path changed NVM_DIR: got >${NVM_DIR-unset}<, expected >${TEST_DIR}/nvm<"
+[ "_$(pwd)" = "_${ORIG_PWD}" ] || die "nvm_lts_status_path changed the cwd: got >$(pwd)<, expected >${ORIG_PWD}<"
+[ "_${NVM_LTS_STATUS_PATH+x}" = "_" ] || die "nvm_lts_status_path set NVM_LTS_STATUS_PATH to >${NVM_LTS_STATUS_PATH}<"
+LISTING="$(ls -A "${TEST_DIR}/nvm")"
+[ "_${LISTING}" = "_" ] || die "nvm_lts_status_path should not create files in NVM_DIR: got >${LISTING}<"
+
+echo keep > "${TEST_DIR}/nvm/.lts-status" || die 'unable to write status file'
+nvm_lts_status_path > "${TEST_DIR}/out" || die 'nvm_lts_status_path should exit 0'
+CONTENT="$(cat "${TEST_DIR}/nvm/.lts-status" 2>&1)"
+[ "_${CONTENT}" = "_keep" ] || die "nvm_lts_status_path should not modify the status file: got >${CONTENT}<, expected >keep<"
+LISTING="$(ls -A "${TEST_DIR}/nvm")"
+[ "_${LISTING}" = "_.lts-status" ] || die "nvm_lts_status_path should not create files in NVM_DIR: got >${LISTING}<, expected >.lts-status<"
+
+cleanup
