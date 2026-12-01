@@ -1,0 +1,65 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+assert_valid() {
+  STDOUT="$(nvm_validate_min_version "${1}" '--min=' 2>/dev/null)" \
+    || die "\`nvm_validate_min_version '${1}'\` failed; expected success"
+  [ -z "${STDOUT}" ] || die "\`nvm_validate_min_version '${1}'\` wrote to stdout: >${STDOUT}<"
+  STDERR="$(nvm_validate_min_version "${1}" '--min=' 2>&1 >/dev/null)"
+  [ -z "${STDERR}" ] || die "\`nvm_validate_min_version '${1}'\` wrote to stderr: >${STDERR}<"
+}
+
+assert_invalid() {
+  EXIT_CODE=0
+  STDOUT="$(nvm_validate_min_version "${1}" "${2}" 2>/dev/null)" || EXIT_CODE=$?
+  [ "_${EXIT_CODE}" = "_55" ] || die "\`nvm_validate_min_version '${1}' '${2}'\` exited >${EXIT_CODE}<; expected >55<"
+  [ -z "${STDOUT}" ] || die "\`nvm_validate_min_version '${1}' '${2}'\` wrote to stdout: >${STDOUT}<"
+  STDERR="$(nvm_validate_min_version "${1}" "${2}" 2>&1 >/dev/null)"
+  EXPECTED="\`${2}\` must be a version, like \`18\`, \`v18.1\`, or \`18.1.0\`; got \"${1}\"."
+  [ "_${STDERR}" = "_${EXPECTED}" ] || die "\`nvm_validate_min_version '${1}' '${2}'\` stderr: got >${STDERR}<, expected >${EXPECTED}<"
+}
+
+for VERSION in 0 18 v18 18.1 v18.1 18.1.0 v18.1.0 0.0.0 v100.200.300 007; do
+  assert_valid "${VERSION}"
+done
+
+for VERSION in '' v V18 vv18 18. .18 18..1 18.1. 18.1.0.1 v18.1.0.1 18.x 18.1.x \
+  '18.*' '*' -18 +18 ' 18' '18 ' '18-rc.1' 'v18.1.0-pre' lts/iron 'lts/*' node \
+  18a a18 '18,1' '18 1' '$(echo 18)' '"18"' "'18'" '18\n' '%s' -n -e; do
+  assert_invalid "${VERSION}" '--min='
+done
+
+# the message names whichever source the caller passes, verbatim
+assert_invalid 'abc' 'NVM_MIN'
+assert_invalid 'abc' '.nvmrc `min` key'
+assert_invalid 'abc' '%s $HOME "quoted"'
+
+EXPECTED='`--min=` must be a version, like `18`, `v18.1`, or `18.1.0`; got "lts/*".'
+STDERR="$(nvm_validate_min_version 'lts/*' '--min=' 2>&1 >/dev/null)"
+[ "_${STDERR}" = "_${EXPECTED}" ] || die "literal message: got >${STDERR}<, expected >${EXPECTED}<"
+
+# missing arguments are treated as empty
+EXIT_CODE=0
+STDERR="$(nvm_validate_min_version 2>&1)" || EXIT_CODE=$?
+[ "_${EXIT_CODE}" = "_55" ] || die "with no arguments: exited >${EXIT_CODE}<; expected >55<"
+EXPECTED='`` must be a version, like `18`, `v18.1`, or `18.1.0`; got "".'
+[ "_${STDERR}" = "_${EXPECTED}" ] || die "with no arguments: got >${STDERR}<, expected >${EXPECTED}<"
+
+EXIT_CODE=0
+STDERR="$(nvm_validate_min_version 'nope' 2>&1)" || EXIT_CODE=$?
+[ "_${EXIT_CODE}" = "_55" ] || die "with no source: exited >${EXIT_CODE}<; expected >55<"
+EXPECTED='`` must be a version, like `18`, `v18.1`, or `18.1.0`; got "nope".'
+[ "_${STDERR}" = "_${EXPECTED}" ] || die "with no source: got >${STDERR}<, expected >${EXPECTED}<"
+
+STDERR="$(nvm_validate_min_version '18' 2>&1)" || die 'a valid version with no source failed'
+[ -z "${STDERR}" ] || die "a valid version with no source wrote output: >${STDERR}<"
+
+# called directly, not in a subshell, the status reaches the caller
+nvm_validate_min_version 18.1 '--min=' || die 'direct call with a valid version failed'
+EXIT_CODE=0
+nvm_validate_min_version 'x' '--min=' 2>/dev/null || EXIT_CODE=$?
+[ "_${EXIT_CODE}" = "_55" ] || die "direct call with an invalid version: exited >${EXIT_CODE}<; expected >55<"
