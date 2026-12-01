@@ -1,0 +1,81 @@
+#!/bin/sh
+
+cleanup () {
+  unset -f nvm_version nvm_iojs_prefix
+  unset NVM_VERSION_MOCK_STATUS
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+nvm_version () {
+  echo "nvm_version:$#:>$1<"
+  echo "nvm_version stderr:$1" >&2
+  return "${NVM_VERSION_MOCK_STATUS:-0}"
+}
+
+NVM_VERSION_MOCK_STATUS=0
+
+assert_match () {
+  ACTUAL="$(nvm_match_version "$1" 2>/dev/null)"
+  [ "_${ACTUAL}" = "_$2" ] || die "nvm_match_version '$1': got >${ACTUAL}<, expected >$2<"
+}
+
+assert_match 'iojs' 'nvm_version:1:>iojs<'
+assert_match 'io.js' 'nvm_version:1:>iojs<'
+assert_match 'system' 'system'
+assert_match 'node' 'nvm_version:1:>node<'
+assert_match 'v1.2.3' 'nvm_version:1:>v1.2.3<'
+assert_match 'iojs-v1.0.0' 'nvm_version:1:>iojs-v1.0.0<'
+assert_match 'io_js' 'nvm_version:1:>io_js<'
+assert_match 'System' 'nvm_version:1:>System<'
+assert_match 'systems' 'nvm_version:1:>systems<'
+assert_match ' system' 'nvm_version:1:> system<'
+assert_match 'lts/*' 'nvm_version:1:>lts/*<'
+assert_match 'a b' 'nvm_version:1:>a b<'
+assert_match '' 'nvm_version:1:><'
+
+ACTUAL="$(nvm_match_version 2>/dev/null)"
+[ "_${ACTUAL}" = "_nvm_version:1:><" ] || die "no args: got >${ACTUAL}<, expected >nvm_version:1:><<"
+
+ACTUAL="$(nvm_match_version 'v1' 'extra' 2>/dev/null)"
+[ "_${ACTUAL}" = "_nvm_version:1:>v1<" ] || die "extra args: got >${ACTUAL}<, expected >nvm_version:1:>v1<<"
+
+ACTUAL="$(nvm_match_version system 2>&1)"
+[ "_${ACTUAL}" = "_system" ] || die "system must not call nvm_version or write stderr: got >${ACTUAL}<"
+
+ACTUAL="$(nvm_match_version v1.2.3 2>&1 >/dev/null)"
+[ "_${ACTUAL}" = "_nvm_version stderr:v1.2.3" ] || die "stderr of nvm_version: got >${ACTUAL}<, expected >nvm_version stderr:v1.2.3<"
+
+NVM_VERSION_MOCK_STATUS=3
+nvm_match_version v1.2.3 >/dev/null 2>&1 && die 'nvm_version failure status was not propagated'
+nvm_match_version v1.2.3 >/dev/null 2>&1
+EXIT_CODE=$?
+[ "_${EXIT_CODE}" = "_3" ] || die "default branch: got exit >${EXIT_CODE}<, expected >3<"
+nvm_match_version iojs >/dev/null 2>&1
+EXIT_CODE=$?
+[ "_${EXIT_CODE}" = "_3" ] || die "iojs branch: got exit >${EXIT_CODE}<, expected >3<"
+nvm_match_version io.js >/dev/null 2>&1
+EXIT_CODE=$?
+[ "_${EXIT_CODE}" = "_3" ] || die "io.js branch: got exit >${EXIT_CODE}<, expected >3<"
+nvm_match_version system >/dev/null 2>&1
+EXIT_CODE=$?
+[ "_${EXIT_CODE}" = "_0" ] || die "system branch: got exit >${EXIT_CODE}<, expected >0<"
+NVM_VERSION_MOCK_STATUS=0
+
+unset NVM_IOJS_PREFIX NVM_PROVIDED_VERSION
+nvm_match_version io.js >/dev/null 2>&1
+[ -z "${NVM_IOJS_PREFIX+x}" ] || die "NVM_IOJS_PREFIX leaked: >${NVM_IOJS_PREFIX}<"
+[ -z "${NVM_PROVIDED_VERSION+x}" ] || die "NVM_PROVIDED_VERSION leaked: >${NVM_PROVIDED_VERSION}<"
+
+nvm_iojs_prefix () {
+  echo 'myprefix'
+}
+
+assert_match 'myprefix' 'nvm_version:1:>myprefix<'
+assert_match 'io.js' 'nvm_version:1:>myprefix<'
+assert_match 'iojs' 'nvm_version:1:>iojs<'
+assert_match 'system' 'system'
+
+cleanup
