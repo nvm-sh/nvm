@@ -1,0 +1,174 @@
+#!/bin/sh
+
+cleanup() {
+  unset -f nvm_has_colors nvm_get_colors nvm_version nvm_is_version_installed check check_err check_exact
+  unset MOCK_HAS_COLORS DEFAULT NVM_LTS NVM_CURRENT NVM_HAS_COLORS A L E
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+unset DEFAULT NVM_LTS NVM_CURRENT NVM_HAS_COLORS NVM_NO_COLORS NVM_COLORS
+
+MOCK_HAS_COLORS=0
+nvm_has_colors() { [ "${MOCK_HAS_COLORS}" = 1 ]; }
+# distinct fake codes reveal which color index each part uses
+nvm_get_colors() { nvm_echo "C${1}m"; }
+nvm_version() {
+  case "${1-}" in
+    missing) nvm_echo 'N/A' ; nvm_echo 'mock missing error' >&2 ; return 3 ;;
+    *) nvm_echo "v${1-}.9.9" ;;
+  esac
+}
+nvm_is_version_installed() {
+  case "_${1-}" in
+    _v1.0.0 | '_v1\t0') return 0 ;;
+  esac
+  return 1
+}
+
+# $1: label, $2: expected stdout (printf %b escapes, trailing newline included), $3: expected stderr, rest: args
+check_err() {
+  local LABEL
+  LABEL="${1}"
+  local EXPECTED
+  EXPECTED="$(command printf '%bx' "${2}")"
+  local EXPECTED_ERR
+  EXPECTED_ERR="${3}"
+  shift 3
+  local OUTPUT
+  local ERR
+  ERR="$(nvm_print_formatted_alias "$@" 2>&1 >/dev/null)" || die "${LABEL}: nonzero exit $?"
+  [ "_${ERR}" = "_${EXPECTED_ERR}" ] || die "${LABEL}: stderr >${ERR}<, expected >${EXPECTED_ERR}<"
+  OUTPUT="$(nvm_print_formatted_alias "$@" 2>/dev/null; command printf x)"
+  [ "_${OUTPUT}" = "_${EXPECTED}" ] || die "${LABEL}: got >${OUTPUT}<, expected >${EXPECTED}<"
+}
+
+# $1: label, $2: expected output (printf %b escapes, trailing newline included), rest: args
+check() {
+  local LABEL
+  LABEL="${1}"
+  local EXPECTED
+  EXPECTED="${2}"
+  shift 2
+  check_err "${LABEL}" "${EXPECTED}" '' "$@"
+}
+
+# $1: label, $2: exact expected output followed by x, rest: args
+check_exact() {
+  local LABEL
+  LABEL="${1}"
+  local EXPECTED
+  EXPECTED="${2}"
+  shift 2
+  local OUTPUT
+  OUTPUT="$(nvm_print_formatted_alias "$@"; command printf x)"
+  [ "_${OUTPUT}" = "_${EXPECTED}" ] || die "${LABEL}: got >${OUTPUT}<, expected >${EXPECTED}<"
+}
+
+A='\033[0;90m->\033[0m'
+
+# without colors
+check 'no colors, dest is version' 'a -> v1.2.3 *\n' a v1.2.3 v1.2.3
+check 'no colors, dest differs' 'a -> 1.2 (-> v1.2.3 *)\n' a 1.2 v1.2.3
+check 'no colors, infinity is unstarred' 'a -> node (-> ∞)\n' a node '∞'
+check 'no colors, N/A is unstarred' 'a -> lts/foo (-> N/A)\n' a lts/foo 'N/A'
+check 'no colors, N/A dest is version' 'a -> N/A\n' a 'N/A' 'N/A'
+check 'no colors, version resolved' 'a -> 4 (-> v4.9.9 *)\n' a 4
+check 'no colors, empty version resolved' 'a -> 4 (-> v4.9.9 *)\n' a 4 ''
+check_err 'no colors, failed resolution still prints' 'a -> missing (-> N/A)\n' 'mock missing error' a missing
+(set -e; nvm_print_formatted_alias a missing >/dev/null 2>&1; exit 0)
+[ $? -eq 0 ] || die 'failed resolution aborts under set -e'
+unset ALIAS DEST VERSION
+nvm_print_formatted_alias a 4 >/dev/null
+[ -z "${ALIAS+x}${DEST+x}${VERSION+x}" ] || die "locals leaked: >${ALIAS-}< >${DEST-}< >${VERSION-}<"
+check 'no colors, installed version' 'a -> 1 (-> v1.0.0 *)\n' a 1 v1.0.0
+NVM_CURRENT=v1.0.0
+check 'no colors, current version' 'a -> 1 (-> v1.0.0 *)\n' a 1 v1.0.0
+NVM_CURRENT=
+NVM_LTS=true
+check 'no colors, NVM_LTS ignored' 'a -> lts/x (-> v1.0.0 *)\n' a lts/x v1.0.0
+NVM_LTS=
+DEFAULT=true
+check 'no colors, default' 'a -> v1.2.3 * (default)\n' a v1.2.3 v1.2.3
+check 'no colors, default, dest differs' 'a -> 1 (-> N/A) (default)\n' a 1 'N/A'
+DEFAULT=false
+check 'no colors, DEFAULT=false' 'a -> v1.2.3 *\n' a v1.2.3 v1.2.3
+
+# arguments are printed literally, never as format strings
+E="$(command printf '%s -> %s (-> %s *)\nx' '%s%d\n' '-x\t' '%b\\')"
+check_exact 'no colors, special characters' "${E}" '%s%d\n' '-x\t' '%b\\'
+E="$(command printf '%s -> %s (-> %s *)\nx' 'a b' '$(c)' '`d` *')"
+check_exact 'no colors, shell characters' "${E}" 'a b' '$(c)' '`d` *'
+E="$(command printf '%s -> %s *\nx' '%b\\' '%b\\')"
+check_exact 'no colors, special characters, dest is version' "${E}" '%b\\' '%b\\' '%b\\'
+
+# with colors
+MOCK_HAS_COLORS=1
+check 'colors, installed' "\033[C1ma\033[0m ${A} \033[C1m1\033[0m (${A} \033[C1mv1.0.0\033[0m)\n" a 1 v1.0.0
+check 'colors, installed, dest is version' "\033[C1ma\033[0m ${A} \033[C1mv1.0.0\033[0m\n" a v1.0.0 v1.0.0
+check 'colors, not installed' "a ${A} 2 (${A} v2.0.0)\n" a 2 v2.0.0
+check 'colors, installed dest, version not installed' "a ${A} v1.0.0 (${A} v2.0.0)\n" a v1.0.0 v2.0.0
+check 'colors, infinity' "\033[C4ma\033[0m ${A} \033[C4mnode\033[0m (${A} \033[C4m∞\033[0m)\n" a node '∞'
+check_err 'colors, N/A' "\033[C4ma\033[0m ${A} \033[C4mmissing\033[0m (${A} \033[C4mN/A\033[0m)\n" 'mock missing error' a missing
+NVM_CURRENT=v1.0.0
+check 'colors, current beats installed' "\033[C3ma\033[0m ${A} \033[C3m1\033[0m (${A} \033[C3mv1.0.0\033[0m)\n" a 1 v1.0.0
+check 'colors, current not installed' "a ${A} 2 (${A} v2.0.0)\n" a 2 v2.0.0
+check 'colors, lts/ dest beats current' "\033[C3ma\033[0m ${A} \033[C6mlts/x\033[0m (${A} \033[C3mv1.0.0\033[0m)\n" a lts/x v1.0.0
+NVM_LTS=true
+check 'colors, NVM_LTS beats current' "\033[C6ma\033[0m ${A} \033[C3m1\033[0m (${A} \033[C3mv1.0.0\033[0m)\n" a 1 v1.0.0
+NVM_LTS=
+NVM_CURRENT=v2.0.0
+check 'colors, current uninstalled' "\033[C3ma\033[0m ${A} \033[C3m2\033[0m (${A} \033[C3mv2.0.0\033[0m)\n" a 2 v2.0.0
+check 'colors, current dest, version not current' "a ${A} v2.0.0 (${A} v3.0.0)\n" a v2.0.0 v3.0.0
+NVM_CURRENT=
+NVM_LTS=true
+check 'colors, NVM_LTS colors the alias' "\033[C6ma\033[0m ${A} \033[C1m1\033[0m (${A} \033[C1mv1.0.0\033[0m)\n" a 1 v1.0.0
+NVM_LTS=false
+check 'colors, NVM_LTS=false' "a ${A} 2 (${A} v2.0.0)\n" a 2 v2.0.0
+NVM_LTS=
+check 'colors, lts/ dest' "\033[C1ma\033[0m ${A} \033[C6mlts/x\033[0m (${A} \033[C1mv1.0.0\033[0m)\n" a lts/x v1.0.0
+check 'colors, lts/* dest' "a ${A} \033[C6mlts/*\033[0m (${A} v2.0.0)\n" a 'lts/*' v2.0.0
+check 'colors, lts/ dest beats N/A' "\033[C4ma\033[0m ${A} \033[C6mlts/x\033[0m (${A} \033[C4mN/A\033[0m)\n" a lts/x 'N/A'
+check 'colors, non-lts dest' "a ${A} notlts/x (${A} v2.0.0)\n" a notlts/x v2.0.0
+DEFAULT=true
+check 'colors, default' "a ${A} v2.0.0 \033[C5m(default)\033[0m\n" a v2.0.0 v2.0.0
+DEFAULT=false
+
+# arguments are printed literally in every colored format too
+NVM_CURRENT='v2\t0'
+L='\033[C3m%s\033[0m'
+E="$(command printf "${L} ${A} ${L} (${A} ${L})\nx" '%b\\' 'd\t' 'v2\t0')"
+check_exact 'colors, current, special characters' "${E}" '%b\\' 'd\t' 'v2\t0'
+E="$(command printf "${L} ${A} ${L}\nx" '%b\\' 'v2\t0')"
+check_exact 'colors, current, special characters, dest is version' "${E}" '%b\\' 'v2\t0' 'v2\t0'
+NVM_CURRENT=
+L='\033[C1m%s\033[0m'
+E="$(command printf "${L} ${A} ${L} (${A} ${L})\nx" '%b\\' 'd\t' 'v1\t0')"
+check_exact 'colors, installed, special characters' "${E}" '%b\\' 'd\t' 'v1\t0'
+E="$(command printf "${L} ${A} ${L}\nx" '%b\\' 'v1\t0')"
+check_exact 'colors, installed, special characters, dest is version' "${E}" '%b\\' 'v1\t0' 'v1\t0'
+L='\033[C4m%s\033[0m'
+E="$(command printf "${L} ${A} ${L} (${A} ${L})\nx" '%b\\' 'd\t' 'N/A')"
+check_exact 'colors, N/A, special characters' "${E}" '%b\\' 'd\t' 'N/A'
+E="$(command printf "%s ${A} %s (${A} %s)\nx" '%b\\' 'd\t' 'v2\t0')"
+check_exact 'colors, not installed, special characters' "${E}" '%b\\' 'd\t' 'v2\t0'
+NVM_LTS=true
+E="$(command printf "\033[C6m%s\033[0m ${A} \033[C6m%s\033[0m (${A} %s)\nx" '%b\\' 'lts/\t' 'v2\t0')"
+check_exact 'colors, lts, special characters' "${E}" '%b\\' 'lts/\t' 'v2\t0'
+NVM_LTS=
+
+# NVM_HAS_COLORS=1 forces colors when nvm_has_colors cannot detect them
+MOCK_HAS_COLORS=0
+NVM_HAS_COLORS=1
+check 'NVM_HAS_COLORS=1' "\033[C1ma\033[0m ${A} \033[C1m1\033[0m (${A} \033[C1mv1.0.0\033[0m)\n" a 1 v1.0.0
+NVM_HAS_COLORS=0
+check 'NVM_HAS_COLORS=0' 'a -> 1 (-> v1.0.0 *)\n' a 1 v1.0.0
+NVM_HAS_COLORS=2
+check 'NVM_HAS_COLORS=2' 'a -> 1 (-> v1.0.0 *)\n' a 1 v1.0.0
+NVM_HAS_COLORS=true
+check 'NVM_HAS_COLORS=true' 'a -> 1 (-> v1.0.0 *)\n' a 1 v1.0.0
+NVM_HAS_COLORS=
+
+cleanup
