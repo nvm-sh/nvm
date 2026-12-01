@@ -1,0 +1,58 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+assert_below() {
+  nvm_is_below_min_version "$@" || die "nvm_is_below_min_version '${1-}' '${2-}' returned >$?<, expected >0<"
+}
+
+assert_not_below() {
+  EXIT_CODE=0
+  nvm_is_below_min_version "$@" || EXIT_CODE=$?
+  [ "_${EXIT_CODE}" = "_1" ] || die "nvm_is_below_min_version '${1-}' '${2-}' returned >${EXIT_CODE}<, expected >1<"
+}
+
+assert_below v16.20.2 18
+assert_not_below v18.0.0 18
+assert_not_below v20.0.0 18
+assert_below v18.0.0 18.1
+assert_not_below v18.1.0 v18.1
+assert_below v16.20.2 v18
+assert_below v18.0.0 v18.1
+assert_below v18.1.0 18.1.1
+assert_not_below v18.1.1 18.1.1
+assert_not_below v20.0.0 18.1.1
+
+# numeric, not lexical, comparison
+assert_below v18.2.0 18.10.0
+assert_not_below v18.10.0 18.2.0
+assert_below v9.0.0 10
+assert_not_below v10.0.0 9
+
+# a partial minimum includes the prereleases of its first release; a full one does not
+assert_not_below v27.0.0-rc.1 27
+assert_not_below v27.0.0-rc.1 27.0
+assert_below v27.0.0-rc.1 27.0.0
+assert_not_below v27.0.0 27.0.0
+assert_below v26.9.9-rc.1 27
+
+assert_below iojs-v3.3.1 4
+assert_not_below iojs-v3.3.1 3
+assert_not_below iojs-v3.3.1 v3.3.1
+
+# a row that is not a version, like `N/A`, is never below the minimum
+assert_not_below N/A 18
+assert_not_below vN/A 18
+assert_not_below 'not a version' 18
+
+# a missing or empty minimum excludes nothing
+assert_not_below v0.1.0
+assert_not_below v0.1.0 ''
+
+OUTPUT="$(nvm_is_below_min_version v16.20.2 18 2>&1)"
+[ "_${OUTPUT}" = "_" ] || die "nvm_is_below_min_version wrote >${OUTPUT}<, expected >< when below"
+OUTPUT="$(nvm_is_below_min_version v20.0.0 18 2>&1)"
+[ "_${OUTPUT}" = "_" ] || die "nvm_is_below_min_version wrote >${OUTPUT}<, expected >< when not below"
