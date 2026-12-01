@@ -1,0 +1,92 @@
+#!/bin/sh
+
+cleanup () {
+  case "${TEST_DIR-}" in /*) rm -rf "${TEST_DIR}" ;; esac
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create temp dir'
+TEST_DIR="$(cd "${TEST_DIR}" && pwd)" || die 'unable to resolve temp dir'
+
+# runs nvm_find_nvmrc with $1 as the working directory
+find_in () {
+  OUT="$(cd "$1" && nvm_find_nvmrc 2>/dev/null)" && CODE=0 || CODE=$?
+  ERR="$(cd "$1" && nvm_find_nvmrc 2>&1 >/dev/null)"
+}
+
+expect () {
+  find_in "$1"
+  [ "_${OUT}" = "_$2" ] || die "from $1: got >${OUT}<, expected >$2<"
+  [ "_${CODE}" = "_0" ] || die "from $1: exit code >${CODE}<, expected >0<"
+  [ "_${ERR}" = "_" ] || die "from $1: stderr >${ERR}<, expected >< (empty)"
+}
+
+ANCESTOR_HAS_NVMRC=
+ANCESTOR="${TEST_DIR}"
+while [ -n "${ANCESTOR}" ]; do
+  if [ -e "${ANCESTOR}/.nvmrc" ]; then
+    ANCESTOR_HAS_NVMRC=1
+  fi
+  ANCESTOR="${ANCESTOR%/*}"
+done
+if [ -e /.nvmrc ]; then
+  ANCESTOR_HAS_NVMRC=1
+fi
+
+mkdir -p "${TEST_DIR}/none/a/b" || die 'mkdir none failed'
+mkdir -p "${TEST_DIR}/onlydir/.nvmrc" "${TEST_DIR}/onlydir/sub" || die 'mkdir onlydir failed'
+if [ -z "${ANCESTOR_HAS_NVMRC}" ]; then
+  expect "${TEST_DIR}/none" ''
+  expect "${TEST_DIR}/none/a/b" ''
+  expect "${TEST_DIR}/onlydir" ''
+  expect "${TEST_DIR}/onlydir/sub" ''
+else
+  echo 'skipping not-found cases: an ancestor of the temp dir has a .nvmrc'
+fi
+
+PROJ="${TEST_DIR}/proj"
+mkdir -p "${PROJ}/a/b/c" "${PROJ}/x/.nvmrc" "${PROJ}/x/y" "${PROJ}/dangling/z" || die 'mkdir proj failed'
+echo 'lts/*' > "${PROJ}/.nvmrc" || die 'write proj/.nvmrc failed'
+
+expect "${PROJ}" "${PROJ}/.nvmrc"
+expect "${PROJ}/a" "${PROJ}/.nvmrc"
+expect "${PROJ}/a/b/c" "${PROJ}/.nvmrc"
+
+: > "${PROJ}/a/.nvmrc" || die 'write empty proj/a/.nvmrc failed'
+expect "${PROJ}/a" "${PROJ}/a/.nvmrc"
+expect "${PROJ}/a/b/c" "${PROJ}/a/.nvmrc"
+expect "${PROJ}" "${PROJ}/.nvmrc"
+
+expect "${PROJ}/x" "${PROJ}/.nvmrc"
+expect "${PROJ}/x/y" "${PROJ}/.nvmrc"
+
+ln -s "${PROJ}/.nvmrc" "${PROJ}/a/b/.nvmrc" || die 'symlink failed'
+expect "${PROJ}/a/b" "${PROJ}/a/b/.nvmrc"
+expect "${PROJ}/a/b/c" "${PROJ}/a/b/.nvmrc"
+
+ln -s "${PROJ}/dangling/missing" "${PROJ}/dangling/.nvmrc" || die 'dangling symlink failed'
+expect "${PROJ}/dangling" "${PROJ}/.nvmrc"
+expect "${PROJ}/dangling/z" "${PROJ}/.nvmrc"
+
+WEIRD="${TEST_DIR}/sp ace * ?[a] \$HOME 'q' \"d\" -n \\c \\\\n"
+mkdir -p "${WEIRD}/in ner" || die 'mkdir weird failed'
+: > "${WEIRD}/.nvmrc" || die 'write weird .nvmrc failed'
+expect "${WEIRD}" "${WEIRD}/.nvmrc"
+expect "${WEIRD}/in ner" "${WEIRD}/.nvmrc"
+
+OUT="$(cd "${PROJ}" && PWD=. nvm_find_nvmrc)"
+[ "_${OUT}" = "_./.nvmrc" ] || die "relative PWD with .nvmrc: got >${OUT}<, expected >./.nvmrc<"
+OUT="$(cd "${TEST_DIR}/none" && PWD=. nvm_find_nvmrc)"
+[ "_${OUT}" = "_" ] || die "relative PWD without .nvmrc: got >${OUT}<, expected >< (empty)"
+
+cd "${PROJ}/a/b/c" || die 'cd failed'
+dir=sentinel
+nvm_find_nvmrc > /dev/null || die 'direct call failed'
+[ "_${dir}" = "_sentinel" ] || die "caller's \$dir changed: got >${dir}<, expected >sentinel<"
+[ "_${PWD}" = "_${PROJ}/a/b/c" ] || die "cwd changed: got >${PWD}<, expected >${PROJ}/a/b/c<"
+cd / || die 'cd / failed'
+
+cleanup
