@@ -1,0 +1,75 @@
+#!/bin/sh
+
+cleanup () {
+  case "${TEST_DIR-}" in /*) rm -rf "${TEST_DIR}" ;; esac
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+unset NVM_CACHE_DIR XDG_CACHE_HOME
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create temp dir'
+HOME="${TEST_DIR}"
+export HOME
+
+NVM_DIR="${TEST_DIR}/nvm"
+ACTUAL="$(nvm_cache_dir)"
+EXPECTED="${TEST_DIR}/nvm/.cache"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "default: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+ORIG_PWD="${PWD}"
+nvm_cache_dir > "${TEST_DIR}/out" 2> "${TEST_DIR}/err" || die "nvm_cache_dir exited nonzero: $?"
+[ "_${PWD}" = "_${ORIG_PWD}" ] || die "nvm_cache_dir changed directory: got >${PWD}<, expected >${ORIG_PWD}<"
+[ ! -s "${TEST_DIR}/err" ] || die "nvm_cache_dir wrote to stderr: >$(cat "${TEST_DIR}/err")<"
+[ "$(wc -l < "${TEST_DIR}/out" | tr -d ' ')" = 1 ] || die "expected exactly one newline-terminated line, got >$(cat "${TEST_DIR}/out")<"
+[ ! -e "${TEST_DIR}/nvm" ] || die 'nvm_cache_dir must not create NVM_DIR or the cache dir'
+
+mkdir "${TEST_DIR}/nvm" || die 'unable to create NVM_DIR'
+ACTUAL="$(nvm_cache_dir)"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "existing NVM_DIR: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+nvm_cache_dir > "${TEST_DIR}/out" 2> "${TEST_DIR}/err" || die "existing NVM_DIR: nvm_cache_dir exited nonzero: $?"
+[ ! -s "${TEST_DIR}/err" ] || die "existing NVM_DIR: nvm_cache_dir wrote to stderr: >$(cat "${TEST_DIR}/err")<"
+[ "$(wc -l < "${TEST_DIR}/out" | tr -d ' ')" = 1 ] || die "existing NVM_DIR: expected exactly one newline-terminated line, got >$(cat "${TEST_DIR}/out")<"
+[ ! -e "${TEST_DIR}/nvm/.cache" ] || die 'existing NVM_DIR: nvm_cache_dir must not create the cache dir'
+
+ACTUAL="$(nvm_cache_dir 'ignored' "${TEST_DIR}/other")"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "arguments: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+unset NVM_DIR
+NVM_DIR="${TEST_DIR}/nvm"
+nvm_cache_dir > /dev/null
+ACTUAL="$(command sh -c 'printf "%s" "${NVM_DIR-unexported}"')"
+[ "_${ACTUAL}" = '_unexported' ] || die "nvm_cache_dir must not export NVM_DIR: child saw >${ACTUAL}<"
+
+NVM_DIR="${TEST_DIR}/a b/-n \\c %s * \$HOME"
+ACTUAL="$(nvm_cache_dir)"
+EXPECTED="${TEST_DIR}/a b/-n \\c %s * \$HOME/.cache"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "special characters: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+NVM_DIR="${TEST_DIR}/line1
+line2"
+ACTUAL="$(nvm_cache_dir)"
+EXPECTED="${TEST_DIR}/line1
+line2/.cache"
+[ "_${ACTUAL}" = "_${EXPECTED}" ] || die "embedded newline: got >${ACTUAL}<, expected >${EXPECTED}<"
+
+NVM_DIR='-n'
+ACTUAL="$(nvm_cache_dir)"
+[ "_${ACTUAL}" = '_-n/.cache' ] || die "leading dash: got >${ACTUAL}<, expected >-n/.cache<"
+
+NVM_DIR='./rel'
+ACTUAL="$(nvm_cache_dir)"
+[ "_${ACTUAL}" = '_./rel/.cache' ] || die "relative: got >${ACTUAL}<, expected >./rel/.cache<"
+
+NVM_DIR="${TEST_DIR}/trailing/"
+ACTUAL="$(nvm_cache_dir)"
+case "${ACTUAL}" in
+  "${TEST_DIR}/trailing/.cache" | "${TEST_DIR}/trailing//.cache") ;;
+  *) die "trailing slash: got >${ACTUAL}<, expected >${TEST_DIR}/trailing/.cache< (or with a doubled slash)" ;;
+esac
+
+cleanup
