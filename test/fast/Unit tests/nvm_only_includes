@@ -1,0 +1,116 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+includes () {
+  nvm_only_includes "$@" || die "expected >$*< to be included with NVM_ONLY_SELECTED >${NVM_ONLY_SELECTED-}< and NVM_ONLY >${NVM_ONLY-}<"
+}
+
+excludes () {
+  if nvm_only_includes "$@"; then
+    die "expected >$*< to be excluded with NVM_ONLY_SELECTED >${NVM_ONLY_SELECTED-}< and NVM_ONLY >${NVM_ONLY-}<"
+  fi
+}
+
+unset NVM_ONLY_SELECTED NVM_ONLY
+
+# neither variable set: the default selection
+includes lts
+includes non-lts
+includes iojs
+excludes alpha
+excludes ''
+excludes
+excludes 'lts,iojs'
+excludes '*'
+
+# matching is case-sensitive
+excludes LTS
+excludes Iojs
+
+# whitespace is significant
+excludes ' iojs'
+excludes 'iojs '
+
+# only the first argument is the category
+includes lts bogus
+excludes alpha lts
+
+EXIT_CODE="$(nvm_only_includes alpha >/dev/null 2>&1; echo $?)"
+[ "_${EXIT_CODE}" = "_1" ] || die "excluded category: got exit code >${EXIT_CODE}<, expected >1<"
+
+OUTPUT="$(nvm_only_includes lts 2>&1; nvm_only_includes alpha 2>&1)"
+[ "_${OUTPUT}" = "_" ] || die "got output >${OUTPUT}<, expected >< (none)"
+
+# empty variables fall back to the default too
+NVM_ONLY_SELECTED=''
+NVM_ONLY=''
+includes lts
+includes non-lts
+includes iojs
+excludes alpha
+
+# NVM_ONLY replaces the default
+NVM_ONLY='alpha,lts'
+includes alpha
+includes lts
+excludes non-lts
+excludes iojs
+
+NVM_ONLY='LTS'
+excludes lts
+includes LTS
+
+NVM_ONLY='lts, iojs'
+includes lts
+excludes iojs
+includes ' iojs'
+
+# whole entries only: `lts` is not part of `non-lts`
+NVM_ONLY='non-lts'
+includes non-lts
+excludes lts
+excludes non
+excludes '-lts'
+
+NVM_ONLY='iojs'
+includes iojs
+excludes io
+excludes js
+
+# NVM_ONLY_SELECTED takes precedence over NVM_ONLY
+NVM_ONLY='lts'
+NVM_ONLY_SELECTED='alpha,iojs'
+includes alpha
+includes iojs
+excludes lts
+excludes non-lts
+
+NVM_ONLY_SELECTED='non-lts'
+unset NVM_ONLY
+includes non-lts
+excludes lts
+excludes iojs
+
+# the category is matched literally, not as a pattern
+NVM_ONLY_SELECTED='lts'
+excludes '*'
+excludes '?ts'
+excludes '[l]ts'
+NVM_ONLY_SELECTED='*,?ts'
+includes '*'
+includes '?ts'
+excludes lts
+excludes alpha
+
+# an empty entry in the selection matches an empty category
+NVM_ONLY_SELECTED='lts,,iojs'
+includes ''
+includes
+includes lts
+includes iojs
+
+unset NVM_ONLY_SELECTED NVM_ONLY
