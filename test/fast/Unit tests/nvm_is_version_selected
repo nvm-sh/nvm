@@ -1,0 +1,143 @@
+#!/bin/sh
+
+ORIG_NVM_DIR="${NVM_DIR}"
+TEST_DIR=''
+
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+  NVM_DIR="${ORIG_NVM_DIR}"
+  export NVM_DIR
+  unset NVM_ONLY NVM_ONLY_SELECTED
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+TEST_DIR="$(mktemp -d)" || die 'could not create a temp dir'
+NVM_DIR="${TEST_DIR}"
+export NVM_DIR
+unset NVM_ONLY NVM_ONLY_SELECTED
+
+# args: expected exit code, version (omitted when absent)
+expect () {
+  EXPECTED="${1}"
+  shift
+  OUTPUT="$(nvm_is_version_selected "$@" 2>&1)"
+  ACTUAL="$?"
+  [ "_${ACTUAL}" = "_${EXPECTED}" ] || die "NVM_ONLY=>${NVM_ONLY-(unset)}< NVM_ONLY_SELECTED=>${NVM_ONLY_SELECTED-(unset)}< nvm_is_version_selected >$*<: got >${ACTUAL}<, expected >${EXPECTED}<"
+  [ -z "${OUTPUT}" ] || die "nvm_is_version_selected >$*< should print nothing; got >${OUTPUT}<"
+}
+
+# the default selection is lts, non-lts, and iojs, but not alpha
+expect 0 system
+expect 0 v21.0.0
+expect 0 v22.11.0
+expect 0 iojs-v3.3.1
+expect 1 v27.0.0-alpha.1.0.0
+expect 0 ''
+expect 0
+# not quite an alpha version, so it counts as a release
+expect 0 v27.0.0-alpha.1
+
+NVM_ONLY=iojs
+expect 0 system
+expect 0 iojs-v3.3.1
+expect 0 iojs-anything
+expect 1 v21.0.0
+expect 1 v27.0.0-alpha.1.0.0
+expect 1 ''
+expect 1
+expect 1 N/A
+# only an exact `system` and an `iojs-` prefix are special
+expect 1 systemx
+expect 1 xiojs-v3.3.1
+expect 1 iojsv3.3.1
+expect 1 'v21.0.0 iojs'
+
+NVM_ONLY=alpha
+expect 0 system
+expect 0 v27.0.0-alpha.1.0.0
+expect 0 27.0.0-alpha.1.0.0
+expect 1 v27.0.0-alpha.1
+expect 1 v21.0.0
+expect 1 iojs-v3.3.1
+
+NVM_ONLY=lts,non-lts,alpha
+expect 0 v27.0.0-alpha.1.0.0
+expect 0 v21.0.0
+expect 1 iojs-v3.3.1
+
+# NVM_ONLY_SELECTED takes precedence over NVM_ONLY
+NVM_ONLY=iojs
+NVM_ONLY_SELECTED=lts,non-lts
+expect 0 v21.0.0
+expect 1 iojs-v3.3.1
+NVM_ONLY_SELECTED=alpha
+expect 1 iojs-v3.3.1
+expect 0 v27.0.0-alpha.1.0.0
+# an empty NVM_ONLY_SELECTED falls back to NVM_ONLY
+NVM_ONLY_SELECTED=''
+expect 0 iojs-v3.3.1
+expect 1 v21.0.0
+unset NVM_ONLY_SELECTED
+
+# without recorded LTS status, selecting only one of lts and non-lts selects nothing but system
+NVM_ONLY=lts
+expect 0 system
+OUTPUT="$(nvm_is_version_selected v22.11.0 2>&1)"
+[ "_$?" = '_1' ] || die 'nvm_is_version_selected without recorded LTS status should fail'
+[ "_${OUTPUT}" = '_The LTS status of installed versions is not recorded yet; run `nvm ls-remote` to record it.' ] || die "got >${OUTPUT}<"
+OUTPUT="$(nvm_is_version_selected v22.11.0 2>/dev/null)"
+[ -z "${OUTPUT}" ] || die "the missing LTS status error should go to stderr; got >${OUTPUT}< on stdout"
+[ ! -e "${NVM_DIR}/.lts-status" ] || die 'nvm_is_version_selected should not record LTS status'
+NVM_ONLY=non-lts
+OUTPUT="$(nvm_is_version_selected v21.0.0 2>/dev/null)"
+[ "_$?" = '_1' ] || die 'nvm_is_version_selected --only=non-lts without recorded LTS status should fail'
+
+# with recorded LTS status, lts and non-lts are told apart
+printf 'v21.0.0 -\nv22.11.0 jod\n' > "${NVM_DIR}/.lts-status" || die 'could not record LTS status'
+
+NVM_ONLY=lts
+expect 0 system
+expect 0 v22.11.0
+expect 1 v21.0.0
+expect 1 v20.0.0
+expect 1 iojs-v3.3.1
+expect 1 v27.0.0-alpha.1.0.0
+NVM_ONLY_SELECTED=''
+expect 1 v21.0.0
+unset NVM_ONLY_SELECTED
+
+NVM_ONLY=non-lts
+expect 0 system
+expect 1 v22.11.0
+expect 0 v21.0.0
+expect 0 v20.0.0
+expect 1 iojs-v3.3.1
+
+NVM_ONLY=iojs
+NVM_ONLY_SELECTED=lts
+expect 0 v22.11.0
+expect 1 v21.0.0
+expect 1 iojs-v3.3.1
+unset NVM_ONLY_SELECTED
+
+NVM_ONLY=lts,iojs,alpha
+expect 0 v22.11.0
+expect 1 v21.0.0
+expect 0 iojs-v3.3.1
+expect 0 v27.0.0-alpha.1.0.0
+
+# selecting both, or neither, ignores the record
+NVM_ONLY=lts,non-lts
+expect 0 v22.11.0
+expect 0 v21.0.0
+NVM_ONLY=iojs,alpha
+expect 1 v22.11.0
+expect 1 v21.0.0
+
+cleanup
