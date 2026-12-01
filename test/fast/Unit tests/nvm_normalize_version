@@ -1,0 +1,41 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+assert_normalized () {
+  ACTUAL="$(nvm_normalize_version "$1")" || die "nvm_normalize_version '$1' exited nonzero"
+  [ "_${ACTUAL}" = "_$2" ] || die "nvm_normalize_version '$1': got >${ACTUAL}<, expected >$2<"
+}
+
+assert_normalized '1.2.3' '1000002000003'
+assert_normalized 'v1.2.3' '1000002000003'
+assert_normalized 'v0.10.48' '0000010000048'
+assert_normalized 'v18.20.4' '18000020000004'
+assert_normalized 'v123.456789.987654' '123456789987654'
+
+# each component is zero-padded to six digits, so normalized versions sort numerically
+assert_normalized 'v0.0.1' '0000000000001'
+assert_normalized 'v0.1.0' '0000001000000'
+assert_normalized 'v1.0.0' '1000000000000'
+
+# missing components are zero
+assert_normalized 'v4' '4000000000000'
+assert_normalized 'v4.2' '4000002000000'
+
+# leading zeros do not change the value
+assert_normalized '01.02.03' '1000002000003'
+
+# only the first argument is used
+ACTUAL="$(nvm_normalize_version v1.2.3 v4.5.6)"
+[ "_${ACTUAL}" = '_1000002000003' ] || die "nvm_normalize_version v1.2.3 v4.5.6: got >${ACTUAL}<, expected >1000002000003<"
+
+# exactly one line, and nothing on stderr
+ACTUAL="$(nvm_normalize_version v1.2.3 2>&1 | wc -l | tr -d ' ')"
+[ "_${ACTUAL}" = '_1' ] || die "nvm_normalize_version v1.2.3 printed >${ACTUAL}< lines, expected >1<"
+ACTUAL="$(nvm_normalize_version v1.2.3 2>&1 >/dev/null)"
+[ -z "${ACTUAL}" ] || die "nvm_normalize_version v1.2.3 wrote to stderr: >${ACTUAL}<"
+
+unset -f assert_normalized
