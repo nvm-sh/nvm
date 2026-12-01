@@ -1,0 +1,307 @@
+#!/bin/sh
+
+cleanup() {
+  unset -f nvm nvm_ls nvm_ls_current make_installed calls assert_no_stderr
+  case "${TEST_DIR-}" in /*) rm -rf "${TEST_DIR}" ;; esac
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create temp dir'
+NVM_DIR="${TEST_DIR}/nvm dir"
+CALLS="${TEST_DIR}/calls"
+ERR_FILE="${TEST_DIR}/stderr"
+
+make_installed() {
+  mkdir -p "$1/bin" || die "unable to create $1"
+  printf '#!/bin/sh\nexit 0\n' > "$1/bin/node"
+  chmod +x "$1/bin/node"
+}
+
+for V in v0.10.9 v0.10.48; do
+  make_installed "${NVM_DIR}/${V}"
+done
+for V in v0.12.0 v0.12.1 v3.0.0 v3.0.1 v8.0.0 v8.1.0 v10.0.1 v10.0.10 v10.1.0 v14.0.0 v14.1.0 v16.1.0 v16.9.0 v16.10.0 v16.10.1 v18.0.0 v18.1.0 v18.2.0 v20.0.0 v20.1.0 v22.0.0-rc.1 v22.1.0; do
+  make_installed "${NVM_DIR}/versions/node/${V}"
+done
+for V in v3.0.0 v3.3.0 v3.3.1; do
+  make_installed "${NVM_DIR}/versions/io.js/${V}"
+done
+
+GLOBALS="${NVM_DIR}/versions/node/v16.9.0/lib/node_modules"
+GLOBALS_ONE="${NVM_DIR}/versions/node/v16.10.0/lib/node_modules"
+mkdir -p "${GLOBALS}/npm/lib" "${GLOBALS}/corepack" "${GLOBALS}/.bin" "${GLOBALS}/foo/lib" \
+  "${GLOBALS}/@scope/a/lib" "${GLOBALS}/@scope/b" "${GLOBALS}/@scope/c" "${GLOBALS}/@scope/.hidden" "${GLOBALS}/@empty" \
+  "${GLOBALS_ONE}/npm" "${GLOBALS_ONE}/bar" \
+  "${NVM_DIR}/alias" "${TEST_DIR}/lts target" || die 'unable to create fixture dirs'
+for F in npm/package.json foo/package.json foo/lib/index.js @scope/a/package.json @scope/a/lib/x.js @scope/b/package.json bar/package.json; do
+  case "${F}" in
+    bar/*) echo '{}' > "${GLOBALS_ONE}/${F}" ;;
+    *) echo '{}' > "${GLOBALS}/${F}" ;;
+  esac || die "unable to create ${F}"
+done
+
+printf 'v18.0.0\n' > "${NVM_DIR}/alias/my alias"
+printf 'v10.0.10\n' > "${NVM_DIR}/alias/ten"
+printf 'v16.1.0\n' > "${NVM_DIR}/alias/sixteen"
+printf 'iojs-v3.0.0\n' > "${NVM_DIR}/alias/iojs three"
+# A symlinked directory, so only `find -L` sees the alias inside it.
+printf 'v18.1.0\n' > "${TEST_DIR}/lts target/foo"
+ln -s "${TEST_DIR}/lts target" "${NVM_DIR}/alias/lts" || die 'unable to create alias symlink'
+printf 'v99.0.0\n' > "${NVM_DIR}/alias/dangling"
+# Fails to resolve, with an error on stderr.
+printf -- '--only=bogus v99.0.0\n' > "${NVM_DIR}/alias/broken"
+ln -s "${NVM_DIR}/versions/node/v14.0.0" "${NVM_DIR}/current" || die 'unable to create current symlink'
+
+nvm_ls() {
+  if [ $# -gt 0 ]; then
+    # Only the io.js alias needs nvm_ls to resolve.
+    [ "_$1" != '_iojs-v3.0.0' ] || echo "$1"
+    return 0
+  fi
+  echo 'system v8.0.0'
+  echo 'v0.10.9'
+  echo 'v0.10.48'
+  echo 'v0.12.0'
+  echo 'v0.12.1'
+  echo 'iojs-v3.0.0'
+  echo 'v3.0.0'
+  echo 'v3.0.1'
+  echo 'iojs-v3.3.0'
+  echo 'iojs-v3.3.1'
+  echo 'v8.0.0'
+  echo 'v8.1.0'
+  echo 'v10.0.1'
+  echo 'v10.0.10'
+  echo 'v10.1.0'
+  echo 'v12.0.0'
+  echo 'v12.1.0'
+  echo 'v14.0.0'
+  echo 'v14.1.0'
+  echo 'v16.1.0'
+  echo 'v16.9.0'
+  echo 'v16.10.0'
+  echo 'v16.10.1'
+  echo 'v18.0.0'
+  echo 'v18.1.0'
+  echo 'v18.2.0'
+  echo 'v20.0.0'
+  echo 'v20.1.0'
+  echo 'v22.0.0-rc.1'
+  echo 'v22.1.0'
+}
+
+nvm_ls_current() {
+  echo 'v20.0.0'
+}
+
+FAIL_VERSION=''
+nvm() {
+  local STDIN_LINE
+  STDIN_LINE=''
+  IFS= read -r STDIN_LINE || :
+  printf '%s|%s\n' "$*" "${STDIN_LINE}" >> "${CALLS}"
+  echo 'nvm stdout noise'
+  [ "_$2" != "_${FAIL_VERSION}" ]
+}
+
+calls() {
+  if [ -f "${CALLS}" ]; then
+    cat "${CALLS}"
+  fi
+  rm -f "${CALLS}"
+}
+
+assert_no_stderr() {
+  STDERR="$(cat "${ERR_FILE}")"
+  [ "_${STDERR}" = '_' ] || die "$1: stderr: got >${STDERR}<, expected ><"
+}
+
+# Unknown arguments, alone or after a valid one, fail before anything else.
+for ARGS in '--bogus' '--dry-run|--bogus' '|'; do
+  case "${ARGS}" in
+    '|') EXPECTED_ARG='' ; set -- '' ;;
+    *'|'*) EXPECTED_ARG="${ARGS#*|}" ; set -- "${ARGS%|*}" "${EXPECTED_ARG}" ;;
+    *) EXPECTED_ARG="${ARGS}" ; set -- "${ARGS}" ;;
+  esac
+  OUTPUT="$(nvm_prune "$@" 2>/dev/null </dev/null)" && EXIT_CODE=0 || EXIT_CODE=$?
+  STDERR="$(nvm_prune "$@" 2>&1 >/dev/null </dev/null)"
+  [ "_${EXIT_CODE}" = '_127' ] || die "args >${ARGS}<: exit code: got >${EXIT_CODE}<, expected >127<"
+  [ "_${OUTPUT}" = '_' ] || die "args >${ARGS}<: stdout: got >${OUTPUT}<, expected ><"
+  EXPECTED="Unknown argument: ${EXPECTED_ARG}
+Usage: nvm prune [--minor] [--dry-run] [--force]"
+  [ "_${STDERR}" = "_${EXPECTED}" ] || die "args >${ARGS}<: stderr: got >${STDERR}<, expected >${EXPECTED}<"
+done
+set --
+[ "_$(calls)" = '_' ] || die 'unknown argument should not call nvm'
+
+# Aliases protect exact versions only: v3.0.0 is a suffix of the aliased iojs-v3.0.0,
+# v10.0.1 is a prefix of the aliased v10.0.10, and the aliased v16.1.0 is a prefix of v16.10.0.
+EXPECTED_LIST='  v0.10.9
+  v0.12.0
+  v3.0.0
+  iojs-v3.3.0
+  v8.0.0
+  v10.0.1
+  v16.9.0 (warning: also removes 4 global module(s))
+  v16.10.0 (warning: also removes 1 global module(s))'
+
+# --force does not override --dry-run.
+for ARGS in '--dry-run' '--dry-run --force' '--force --dry-run'; do
+  case "${ARGS}" in
+    *' '*) set -- "${ARGS%% *}" "${ARGS#* }" ;;
+    *) set -- "${ARGS}" ;;
+  esac
+  OUTPUT="$(echo y | nvm_prune "$@" 2>"${ERR_FILE}"; echo "exit: $?")"
+  EXPECTED="Pruning old versions...
+Dry run: nothing will be removed.
+These versions would be removed:
+${EXPECTED_LIST}
+exit: 0"
+  [ "_${OUTPUT}" = "_${EXPECTED}" ] || die "${ARGS}: got >${OUTPUT}<, expected >${EXPECTED}<"
+  assert_no_stderr "${ARGS}"
+  [ "_$(calls)" = '_' ] || die "${ARGS} should not call nvm"
+done
+set --
+
+OUTPUT="$(nvm_prune --dry-run --minor 2>"${ERR_FILE}" </dev/null; echo "exit: $?")"
+EXPECTED="Pruning old versions...
+Dry run: nothing will be removed.
+These versions would be removed:
+  v0.10.9
+  v0.12.0
+  v3.0.0
+  iojs-v3.3.0
+  v10.0.1
+  v16.10.0 (warning: also removes 1 global module(s))
+exit: 0"
+[ "_${OUTPUT}" = "_${EXPECTED}" ] || die "--minor: got >${OUTPUT}<, expected >${EXPECTED}<"
+assert_no_stderr '--minor'
+
+for ANSWER in n N no '' maybe yess ' y'; do
+  OUTPUT="$(printf '%s\n' "${ANSWER}" | nvm_prune 2>"${ERR_FILE}"; echo "exit: $?")"
+  EXPECTED="Pruning old versions...
+These versions will be removed:
+${EXPECTED_LIST}
+Proceed? (y/N)
+Aborted.
+exit: 0"
+  [ "_${OUTPUT}" = "_${EXPECTED}" ] || die "answer >${ANSWER}<: got >${OUTPUT}<, expected >${EXPECTED}<"
+  assert_no_stderr "answer >${ANSWER}<"
+  [ "_$(calls)" = '_' ] || die "answer >${ANSWER}< should not call nvm"
+done
+
+EXPECTED_DONE="Uninstalled v0.10.9.
+Uninstalled v0.12.0.
+Uninstalled v3.0.0.
+Uninstalled iojs-v3.3.0.
+Uninstalled v8.0.0.
+Uninstalled v10.0.1.
+Uninstalled v16.9.0.
+Uninstalled v16.10.0.
+Pruned 8 version(s)."
+EXPECTED_CALLS='uninstall v0.10.9|
+uninstall v0.12.0|
+uninstall v3.0.0|
+uninstall iojs-v3.3.0|
+uninstall v8.0.0|
+uninstall v10.0.1|
+uninstall v16.9.0|
+uninstall v16.10.0|'
+
+for ANSWER in y Y yes Yes YES; do
+  OUTPUT="$(printf '%s\nleftover\n' "${ANSWER}" | nvm_prune 2>"${ERR_FILE}"; echo "exit: $?")"
+  EXPECTED="Pruning old versions...
+These versions will be removed:
+${EXPECTED_LIST}
+Proceed? (y/N)
+${EXPECTED_DONE}
+exit: 0"
+  [ "_${OUTPUT}" = "_${EXPECTED}" ] || die "answer >${ANSWER}<: got >${OUTPUT}<, expected >${EXPECTED}<"
+  assert_no_stderr "answer >${ANSWER}<"
+  CALLED="$(calls)"
+  [ "_${CALLED}" = "_${EXPECTED_CALLS}" ] || die "answer >${ANSWER}<: calls: got >${CALLED}<, expected >${EXPECTED_CALLS}<"
+done
+
+OUTPUT="$(printf 'y\n' | nvm_prune --force 2>"${ERR_FILE}"; echo "exit: $?")"
+EXPECTED="Pruning old versions...
+These versions will be removed:
+${EXPECTED_LIST}
+${EXPECTED_DONE}
+exit: 0"
+[ "_${OUTPUT}" = "_${EXPECTED}" ] || die "--force: got >${OUTPUT}<, expected >${EXPECTED}<"
+assert_no_stderr '--force'
+CALLED="$(calls)"
+[ "_${CALLED}" = "_${EXPECTED_CALLS}" ] || die "--force: calls: got >${CALLED}<, expected >${EXPECTED_CALLS}<"
+
+FAIL_VERSION='v0.12.0'
+OUTPUT="$(nvm_prune --force 2>"${ERR_FILE}" </dev/null; echo "exit: $?")"
+STDERR="$(cat "${ERR_FILE}")"
+EXPECTED="Pruning old versions...
+These versions will be removed:
+${EXPECTED_LIST}
+Uninstalled v0.10.9.
+Uninstalled v3.0.0.
+Uninstalled iojs-v3.3.0.
+Uninstalled v8.0.0.
+Uninstalled v10.0.1.
+Uninstalled v16.9.0.
+Uninstalled v16.10.0.
+exit: 1"
+[ "_${OUTPUT}" = "_${EXPECTED}" ] || die "failed uninstall: stdout: got >${OUTPUT}<, expected >${EXPECTED}<"
+EXPECTED='Failed to uninstall v0.12.0.
+Pruned 7 version(s); 1 failed.'
+[ "_${STDERR}" = "_${EXPECTED}" ] || die "failed uninstall: stderr: got >${STDERR}<, expected >${EXPECTED}<"
+calls >/dev/null
+FAIL_VERSION=''
+
+# Called directly, so locals and side effects are visible to this shell.
+printf 'y\n' > "${TEST_DIR}/answer"
+nvm_prune --dry-run >/dev/null 2>&1 </dev/null || die 'direct --dry-run call failed'
+nvm_prune >/dev/null 2>&1 <"${TEST_DIR}/answer" || die 'direct call failed'
+CALLED="$(calls)"
+[ "_${CALLED}" = "_${EXPECTED_CALLS}" ] || die "direct call: calls: got >${CALLED}<, expected >${EXPECTED_CALLS}<"
+for VAR in NVM_PRUNE_ARG NVM_DRY_RUN NVM_FORCE NVM_KEEP_MINOR NVM_CANDIDATES NVM_PROTECTED NVM_ALIAS_DIR NVM_ALIAS_FILE NVM_PRUNE_VERSION NVM_VERSION_PATH NVM_GLOBALS_DIR NVM_GLOBAL NVM_GLOBALS_COUNT NVM_REMOVE NVM_REMOVE_LIST NVM_ANSWER NVM_REMOVED_COUNT NVM_FAILED_COUNT; do
+  eval "[ -z \"\${${VAR}+set}\" ]" || die "nvm_prune leaked ${VAR}"
+done
+
+printf 'v16.10.0\n' > "${NVM_DIR}/alias/trailing space "
+nvm_ls() {
+  [ $# -eq 0 ] || return 0
+  echo 'v16.10.0'
+  echo 'v16.10.1'
+  echo 'v18.0.0'
+  echo 'v18.1.0'
+  echo 'v18.2.0'
+}
+for ARGS in '--force' '--dry-run'; do
+  OUTPUT="$(nvm_prune "${ARGS}" 2>"${ERR_FILE}" </dev/null; echo "exit: $?")"
+  case "${ARGS}" in
+    --dry-run) EXPECTED='Pruning old versions...
+Dry run: nothing will be removed.' ;;
+    *) EXPECTED='Pruning old versions...' ;;
+  esac
+  EXPECTED="${EXPECTED}
+Nothing to prune: every installed version is the newest in its group, the current version, or aliased.
+exit: 0"
+  [ "_${OUTPUT}" = "_${EXPECTED}" ] || die "nothing to prune ${ARGS}: got >${OUTPUT}<, expected >${EXPECTED}<"
+  assert_no_stderr "nothing to prune ${ARGS}"
+done
+[ "_$(calls)" = '_' ] || die 'nothing to prune should not call nvm'
+
+# Without an alias directory, aliased versions are not protected.
+mv "${NVM_DIR}/alias" "${TEST_DIR}/alias.moved" || die 'unable to move alias dir'
+OUTPUT="$(nvm_prune --dry-run 2>"${ERR_FILE}" </dev/null; echo "exit: $?")"
+EXPECTED="Pruning old versions...
+Dry run: nothing will be removed.
+These versions would be removed:
+  v16.10.0 (warning: also removes 1 global module(s))
+  v18.0.0
+  v18.1.0
+exit: 0"
+[ "_${OUTPUT}" = "_${EXPECTED}" ] || die "no alias dir: got >${OUTPUT}<, expected >${EXPECTED}<"
+assert_no_stderr 'no alias dir'
+
+cleanup
