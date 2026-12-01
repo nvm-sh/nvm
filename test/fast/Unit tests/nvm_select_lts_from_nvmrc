@@ -1,0 +1,166 @@
+#!/bin/sh
+
+cleanup () {
+  unset -f nvm_resolve_only
+  case "${TEST_DIR-}" in /*) rm -rf "${TEST_DIR}" ;; esac
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+\. ../../common.sh
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create a temp dir'
+NVM_DIR="${TEST_DIR}"
+NVM_NO_LTS_STATUS=1
+unset NVM_ONLY NVM_ONLY_FLAG NVM_ONLY_FLAG_COUNT NVM_ONLY_LTS NVM_LTS NVM_ONLY_SELECTED
+PWD_BEFORE="$(pwd)"
+
+# with the real nvm_resolve_only
+for VERSION in 'lts/*' lts/argon 'lts/-1'; do
+  NVM_ONLY_SELECTED='iojs'
+  NVM_LTS_REQUEST='unchanged'
+  nvm_select_lts_from_nvmrc "${VERSION}" || die "${VERSION}: exited $?, expected 0"
+  [ "_${NVM_ONLY_SELECTED}" = '_lts,non-lts' ] || die "${VERSION}: NVM_ONLY_SELECTED was >${NVM_ONLY_SELECTED}<, expected >lts,non-lts<"
+  [ "_${NVM_LTS_REQUEST}" = '_*' ] || die "${VERSION}: NVM_LTS_REQUEST was >${NVM_LTS_REQUEST}<, expected >*<"
+  [ "_${NVM_LTS-unset}" = '_unset' ] || die "${VERSION}: NVM_LTS was set to >${NVM_LTS-}<"
+  [ "_$(pwd)" = "_${PWD_BEFORE}" ] || die "${VERSION}: the working directory was changed to >$(pwd)<"
+  EXPORTED="$(/bin/sh -c 'echo "${NVM_ONLY_SELECTED-unset}"')"
+  [ "_${EXPORTED}" = '_unset' ] || die "${VERSION}: NVM_ONLY_SELECTED was exported as >${EXPORTED}<"
+done
+
+NVM_ONLY='bogus'
+NVM_ONLY_SELECTED='iojs'
+NVM_LTS_REQUEST='unchanged'
+try_err nvm_select_lts_from_nvmrc 'lts/*'
+[ "_${CAPTURED_EXIT_CODE}" = '_55' ] || die "NVM_ONLY=bogus: exited >${CAPTURED_EXIT_CODE}<, expected >55<"
+EXPECTED='Invalid `$NVM_ONLY` value "bogus": it must be a comma-separated list of any of: alpha, lts, non-lts, iojs'
+[ "_${CAPTURED_STDERR}" = "_${EXPECTED}" ] || die "NVM_ONLY=bogus: stderr was >${CAPTURED_STDERR}<, expected >${EXPECTED}<"
+if nvm_select_lts_from_nvmrc 'lts/*' 2>/dev/null; then
+  die 'NVM_ONLY=bogus: succeeded when called directly'
+else
+  EXIT_CODE=$?
+fi
+[ "_${EXIT_CODE}" = '_55' ] || die "NVM_ONLY=bogus: direct call exited >${EXIT_CODE}<, expected >55<"
+[ "_${NVM_ONLY_SELECTED}" = '_iojs' ] || die "NVM_ONLY=bogus: NVM_ONLY_SELECTED was changed to >${NVM_ONLY_SELECTED}<"
+[ "_${NVM_LTS_REQUEST}" = '_unchanged' ] || die "NVM_ONLY=bogus: NVM_LTS_REQUEST was changed to >${NVM_LTS_REQUEST}<"
+
+NVM_ONLY='non-lts'
+nvm_select_lts_from_nvmrc 'lts/*' || die "NVM_ONLY=non-lts: exited $?, expected 0"
+[ "_${NVM_ONLY_SELECTED}" = '_lts,non-lts' ] || die "NVM_ONLY=non-lts: NVM_ONLY_SELECTED was >${NVM_ONLY_SELECTED}<, expected >lts,non-lts<"
+[ "_${NVM_LTS_REQUEST}" = '_*' ] || die "NVM_ONLY=non-lts: NVM_LTS_REQUEST was >${NVM_LTS_REQUEST}<, expected >*<"
+[ "_${NVM_ONLY}" = '_non-lts' ] || die "NVM_ONLY=non-lts: NVM_ONLY was changed to >${NVM_ONLY}<"
+unset NVM_ONLY
+
+NVM_ONLY_SELECTED='iojs'
+NVM_LTS_REQUEST='unchanged'
+NVM_ONLY_FLAG_COUNT=1
+NVM_ONLY_FLAG='non-lts'
+try_err nvm_select_lts_from_nvmrc 'lts/*'
+[ "_${CAPTURED_EXIT_CODE}" = '_55' ] || die "--only=non-lts: exited >${CAPTURED_EXIT_CODE}<, expected >55<"
+EXPECTED='`--only=non-lts` excludes LTS versions, so it cannot be combined with an LTS selection like `--lts`.'
+[ "_${CAPTURED_STDERR}" = "_${EXPECTED}" ] || die "--only=non-lts: stderr was >${CAPTURED_STDERR}<, expected >${EXPECTED}<"
+if nvm_select_lts_from_nvmrc 'lts/*' 2>/dev/null; then
+  die '--only=non-lts: succeeded when called directly'
+else
+  EXIT_CODE=$?
+fi
+[ "_${EXIT_CODE}" = '_55' ] || die "--only=non-lts: direct call exited >${EXIT_CODE}<, expected >55<"
+[ "_${NVM_ONLY_SELECTED}" = '_iojs' ] || die "--only=non-lts: NVM_ONLY_SELECTED was changed to >${NVM_ONLY_SELECTED}<"
+[ "_${NVM_LTS_REQUEST}" = '_unchanged' ] || die "--only=non-lts: NVM_LTS_REQUEST was changed to >${NVM_LTS_REQUEST}<"
+
+NVM_ONLY_FLAG='alpha,lts'
+NVM_LTS_REQUEST='unchanged'
+nvm_select_lts_from_nvmrc 'lts/*' || die "--only=alpha,lts: exited $?, expected 0"
+[ "_${NVM_ONLY_SELECTED}" = '_lts,non-lts' ] || die "--only=alpha,lts: NVM_ONLY_SELECTED was >${NVM_ONLY_SELECTED}<, expected >lts,non-lts<"
+[ "_${NVM_LTS_REQUEST}" = '_*' ] || die "--only=alpha,lts: NVM_LTS_REQUEST was >${NVM_LTS_REQUEST}<, expected >*<"
+[ "_${NVM_LTS-unset}" = '_unset' ] || die "--only=alpha,lts: NVM_LTS was set to >${NVM_LTS-}<"
+[ "_${NVM_ONLY_FLAG_COUNT-unset}" = '_1' ] || die "--only=alpha,lts: NVM_ONLY_FLAG_COUNT was changed to >${NVM_ONLY_FLAG_COUNT-unset}<"
+[ "_${NVM_ONLY_FLAG-unset}" = '_alpha,lts' ] || die "--only=alpha,lts: NVM_ONLY_FLAG was changed to >${NVM_ONLY_FLAG-unset}<"
+unset NVM_ONLY_FLAG NVM_ONLY_FLAG_COUNT
+
+# with a mocked nvm_resolve_only
+nvm_resolve_only () {
+  printf '%s|%s|%s|%s|%s|%s\n' "$#" "${1-}" "${2-}" "${3-}" "${NVM_ONLY_SELECTED-unset}" "${NVM_ONLY-unset}" >> "${TEST_DIR}/calls"
+  echo 'mock stderr' >&2
+  printf '%s\n' "${MOCK_OUTPUT-}"
+  return "${MOCK_STATUS:-0}"
+}
+
+for VERSION in '' 'lts' 'LTS/*' 'Lts/argon' 'node' 'v18.0.0' 'lts*' 'ltsargon' 'xlts/*' ' lts/*' '18 lts/*'; do
+  NVM_ONLY_SELECTED='iojs'
+  NVM_LTS_REQUEST='unchanged'
+  nvm_select_lts_from_nvmrc "${VERSION}" || die ">${VERSION}<: exited $?, expected 0"
+  [ "_${NVM_ONLY_SELECTED}" = '_iojs' ] || die ">${VERSION}<: NVM_ONLY_SELECTED was changed to >${NVM_ONLY_SELECTED}<"
+  [ "_${NVM_LTS_REQUEST}" = '_unchanged' ] || die ">${VERSION}<: NVM_LTS_REQUEST was changed to >${NVM_LTS_REQUEST}<"
+  [ ! -e "${TEST_DIR}/calls" ] || die ">${VERSION}<: nvm_resolve_only was called"
+  OUTPUT="$(nvm_select_lts_from_nvmrc "${VERSION}" 2>&1)"
+  [ "_${OUTPUT}" = '_' ] || die ">${VERSION}<: printed >${OUTPUT}<"
+done
+
+nvm_select_lts_from_nvmrc || die "no argument: exited $?, expected 0"
+[ "_${NVM_ONLY_SELECTED}" = '_iojs' ] || die "no argument: NVM_ONLY_SELECTED was changed to >${NVM_ONLY_SELECTED}<"
+[ "_${NVM_LTS_REQUEST}" = '_unchanged' ] || die "no argument: NVM_LTS_REQUEST was changed to >${NVM_LTS_REQUEST}<"
+[ ! -e "${TEST_DIR}/calls" ] || die 'no argument: nvm_resolve_only was called'
+
+unset NVM_ONLY_FLAG_COUNT NVM_ONLY_FLAG
+NVM_ONLY_SELECTED='non-lts'
+NVM_LTS_REQUEST='unchanged'
+MOCK_OUTPUT='a b,$c *'
+MOCK_STATUS=0
+OUTPUT="$(nvm_select_lts_from_nvmrc 'lts/hydrogen' 2>/dev/null)" || die "lts/hydrogen: exited $?, expected 0"
+[ "_${OUTPUT}" = '_' ] || die "lts/hydrogen: printed >${OUTPUT}< to stdout"
+try_err nvm_select_lts_from_nvmrc 'lts/hydrogen'
+[ "_${CAPTURED_STDERR}" = '_mock stderr' ] || die "lts/hydrogen: stderr was >${CAPTURED_STDERR}<, expected >mock stderr<"
+rm -f "${TEST_DIR}/calls"
+
+nvm_select_lts_from_nvmrc 'lts/hydrogen' 2>/dev/null || die "lts/hydrogen: direct call exited $?, expected 0"
+[ "_${NVM_ONLY_SELECTED}" = "_${MOCK_OUTPUT}" ] || die "lts/hydrogen: NVM_ONLY_SELECTED was >${NVM_ONLY_SELECTED}<, expected >${MOCK_OUTPUT}<"
+[ "_${NVM_LTS_REQUEST}" = '_*' ] || die "lts/hydrogen: NVM_LTS_REQUEST was >${NVM_LTS_REQUEST}<, expected >*<"
+[ "_${NVM_ONLY_LTS-unset}" = '_unset' ] || die "lts/hydrogen: NVM_ONLY_LTS leaked as >${NVM_ONLY_LTS-}<"
+[ "_${NVM_ONLY-unset}" = '_unset' ] || die "lts/hydrogen: NVM_ONLY was set to >${NVM_ONLY-}<"
+CALLS="$(cat "${TEST_DIR}/calls")"
+[ "_${CALLS}" = '_3|||*||unset' ] || die "lts/hydrogen: nvm_resolve_only calls were >${CALLS}<, expected >3|||*||unset<"
+rm -f "${TEST_DIR}/calls"
+
+NVM_ONLY='iojs'
+NVM_ONLY_FLAG_COUNT=2
+NVM_ONLY_FLAG='alpha, lts'
+NVM_ONLY_SELECTED='non-lts'
+NVM_LTS_REQUEST='unchanged'
+nvm_select_lts_from_nvmrc 'lts/iron' 2>/dev/null || die "lts/iron: exited $?, expected 0"
+[ "_${NVM_ONLY_SELECTED}" = "_${MOCK_OUTPUT}" ] || die "lts/iron: NVM_ONLY_SELECTED was >${NVM_ONLY_SELECTED}<, expected >${MOCK_OUTPUT}<"
+[ "_${NVM_LTS_REQUEST}" = '_*' ] || die "lts/iron: NVM_LTS_REQUEST was >${NVM_LTS_REQUEST}<, expected >*<"
+[ "_${NVM_LTS-unset}" = '_unset' ] || die "lts/iron: NVM_LTS was set to >${NVM_LTS-}<"
+[ "_${NVM_ONLY}" = '_iojs' ] || die "lts/iron: NVM_ONLY was changed to >${NVM_ONLY}<"
+[ "_${NVM_ONLY_FLAG_COUNT-unset}" = '_2' ] || die "lts/iron: NVM_ONLY_FLAG_COUNT was changed to >${NVM_ONLY_FLAG_COUNT-unset}<"
+[ "_${NVM_ONLY_FLAG-unset}" = '_alpha, lts' ] || die "lts/iron: NVM_ONLY_FLAG was changed to >${NVM_ONLY_FLAG-unset}<"
+CALLS="$(cat "${TEST_DIR}/calls")"
+[ "_${CALLS}" = '_3|2|alpha, lts|*||iojs' ] || die "lts/iron: nvm_resolve_only calls were >${CALLS}<, expected >3|2|alpha, lts|*||iojs<"
+rm -f "${TEST_DIR}/calls"
+unset NVM_ONLY NVM_ONLY_FLAG_COUNT NVM_ONLY_FLAG
+
+MOCK_OUTPUT=''
+NVM_ONLY_SELECTED='non-lts'
+NVM_LTS_REQUEST='unchanged'
+nvm_select_lts_from_nvmrc 'lts/*' 2>/dev/null || die "empty output: exited $?, expected 0"
+[ "_${NVM_ONLY_SELECTED}" = '_' ] || die "empty output: NVM_ONLY_SELECTED was >${NVM_ONLY_SELECTED}<, expected it to be empty"
+[ "_${NVM_LTS_REQUEST}" = '_*' ] || die "empty output: NVM_LTS_REQUEST was >${NVM_LTS_REQUEST}<, expected >*<"
+rm -f "${TEST_DIR}/calls"
+MOCK_OUTPUT='a b,$c *'
+
+for MOCK_STATUS in 1 3 55; do
+  NVM_ONLY_SELECTED='non-lts'
+  NVM_LTS_REQUEST='unchanged'
+  if nvm_select_lts_from_nvmrc 'lts/*' 2>/dev/null; then
+    die "nvm_resolve_only status ${MOCK_STATUS}: succeeded"
+  else
+    EXIT_CODE=$?
+  fi
+  [ "_${EXIT_CODE}" = "_${MOCK_STATUS}" ] || die "nvm_resolve_only status ${MOCK_STATUS}: exited >${EXIT_CODE}<, expected >${MOCK_STATUS}<"
+  [ "_${NVM_ONLY_SELECTED}" = '_non-lts' ] || die "nvm_resolve_only status ${MOCK_STATUS}: NVM_ONLY_SELECTED was changed to >${NVM_ONLY_SELECTED}<"
+  [ "_${NVM_LTS_REQUEST}" = '_unchanged' ] || die "nvm_resolve_only status ${MOCK_STATUS}: NVM_LTS_REQUEST was changed to >${NVM_LTS_REQUEST}<"
+done
+
+cleanup
