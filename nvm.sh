@@ -6269,11 +6269,11 @@ nvm() {
         NVM_SLUG_SOURCE="$(nvm_get_download_slug node source std "${NVM_VERSION}")"
       fi
 
-      local NVM_SUCCESS_MSG
+      local NVM_UNINSTALL_NAME
       if nvm_is_iojs_version "${NVM_VERSION}"; then
-        NVM_SUCCESS_MSG="Uninstalled io.js $(nvm_strip_iojs_prefix "${NVM_VERSION}")"
+        NVM_UNINSTALL_NAME="io.js $(nvm_strip_iojs_prefix "${NVM_VERSION}")"
       else
-        NVM_SUCCESS_MSG="Uninstalled node ${NVM_VERSION}"
+        NVM_UNINSTALL_NAME="node ${NVM_VERSION}"
       fi
 
       local NVM_VERSION_PATH
@@ -6292,9 +6292,12 @@ nvm() {
       NVM_CACHE_DIR="$(nvm_cache_dir)"
       command rm -rf \
         "${NVM_CACHE_DIR}/bin/${NVM_SLUG_BINARY}/files" \
-        "${NVM_CACHE_DIR}/src/${NVM_SLUG_SOURCE}/files" \
-        "${NVM_VERSION_PATH}" 2>/dev/null
-      nvm_echo "${NVM_SUCCESS_MSG}"
+        "${NVM_CACHE_DIR}/src/${NVM_SLUG_SOURCE}/files" 2>/dev/null || :
+      if ! command rm -rf "${NVM_VERSION_PATH}"; then
+        nvm_err "Failed to uninstall ${NVM_UNINSTALL_NAME}. Check \"$(nvm_sanitize_path "${NVM_VERSION_PATH}")\" for remaining files."
+        return 1
+      fi
+      nvm_echo "Uninstalled ${NVM_UNINSTALL_NAME}"
 
       # rm any aliases that point to uninstalled version.
       nvm_is_zsh && setopt local_options nonomatch
