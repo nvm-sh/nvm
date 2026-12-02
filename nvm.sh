@@ -6293,11 +6293,18 @@ nvm() {
       command rm -rf \
         "${NVM_CACHE_DIR}/bin/${NVM_SLUG_BINARY}/files" \
         "${NVM_CACHE_DIR}/src/${NVM_SLUG_SOURCE}/files" 2>/dev/null || :
+      local NVM_UNINSTALL_FAILED
+      NVM_UNINSTALL_FAILED=0
       if ! command rm -rf "${NVM_VERSION_PATH}"; then
         nvm_err "Failed to uninstall ${NVM_UNINSTALL_NAME}. Check \"$(nvm_sanitize_path "${NVM_VERSION_PATH}")\" for remaining files."
-        return 1
+        # without its binary the version is no longer installed, so a retry would never reach the alias cleanup
+        if nvm_is_version_installed "${NVM_VERSION}"; then
+          return 1
+        fi
+        NVM_UNINSTALL_FAILED=1
+      else
+        nvm_echo "Uninstalled ${NVM_UNINSTALL_NAME}"
       fi
-      nvm_echo "Uninstalled ${NVM_UNINSTALL_NAME}"
 
       # rm any aliases that point to uninstalled version.
       nvm_is_zsh && setopt local_options nonomatch
@@ -6319,6 +6326,7 @@ nvm() {
           nvm unalias "$(command basename "${NVM_ALIAS_FILE}")"
         fi
       done
+      return "${NVM_UNINSTALL_FAILED}"
     ;;
     "prune")
       nvm_prune "$@"
