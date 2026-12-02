@@ -514,6 +514,25 @@ nvm_is_installed_exact_version() {
   nvm_is_version_installed "${1}" && nvm_is_version_selected "${1}"
 }
 
+# An exact release `vX.Y.Z` that is not installed, as node or io.js, can only
+# resolve to `N/A`; checking for it directly avoids listing every installed version.
+nvm_is_missing_exact_version() {
+  case "${1-}" in
+    v*) ;;
+    *) return 1 ;;
+  esac
+  case "${1#v}" in
+    *[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;;
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
+  # an alias with this exact name takes precedence, as it does in `nvm_version`
+  if [ -e "$(nvm_alias_path)/${1}" ]; then
+    return 1
+  fi
+  ! nvm_is_version_installed "${1}" && ! nvm_is_version_installed "$(nvm_iojs_prefix)-${1}"
+}
+
 nvm_is_version_installed() {
   if [ -z "${1-}" ]; then
     return 1
@@ -1491,13 +1510,17 @@ nvm_version() {
     NVM_ONLY_SELECTED="${NVM_ONLY_ALIAS}"
   fi
 
-  # Fast path: an exact, fully-qualified version that is installed resolves to
-  # itself, unless an alias of the same name takes precedence. Short-circuiting
-  # it here avoids the `nvm_ls` subprocess pipeline on shell startup; every
-  # other pattern falls through to `nvm_ls` unchanged.
+  # Fast path: an exact, fully-qualified version resolves to itself if it is
+  # installed, and to `N/A` if it is not, unless an alias of the same name takes
+  # precedence. Short-circuiting it here avoids the `nvm_ls` subprocess pipeline
+  # on shell startup; every other pattern falls through to `nvm_ls` unchanged.
   if [ -z "${NVM_LTS_FILTER}" ] && nvm_is_installed_exact_version "${NVM_PATTERN}"; then
     nvm_echo "${NVM_PATTERN}"
     return 0
+  fi
+  if nvm_is_missing_exact_version "${NVM_PATTERN}"; then
+    nvm_echo 'N/A'
+    return 3
   fi
 
   # Fast path: once the newest installed version is 1.0 or later, `stable` is
@@ -7484,7 +7507,7 @@ nvm() {
         nvm_echo nvm_err nvm_grep nvm_cd nvm_cd_root nvm_npm \
         nvm_die_on_prefix nvm_get_make_jobs nvm_get_minor_version \
         nvm_has_solaris_binary nvm_is_merged_node_version \
-        nvm_is_natural_num nvm_is_installed_exact_version nvm_is_version_installed nvm_validate_install \
+        nvm_is_natural_num nvm_is_installed_exact_version nvm_is_missing_exact_version nvm_is_version_installed nvm_validate_install \
         nvm_install_lock_name nvm_acquire_install_lock nvm_release_install_lock \
         nvm_list_aliases nvm_make_alias nvm_print_alias_file nvm_print_alias_path \
         nvm_print_default_alias nvm_print_formatted_alias nvm_resolve_local_alias \

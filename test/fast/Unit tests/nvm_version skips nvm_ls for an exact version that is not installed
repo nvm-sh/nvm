@@ -1,0 +1,49 @@
+#!/bin/sh
+
+die () { echo "$@" ; cleanup ; exit 1; }
+cleanup () {
+  unset -f nvm_ls
+  rm -rf "${NVM_DIR}"
+  NVM_DIR="${ORIG_NVM_DIR}"
+}
+
+: nvm.sh
+\. ../../../nvm.sh
+
+\. ../../common.sh
+
+ORIG_NVM_DIR="${NVM_DIR}"
+NVM_DIR="$(mktemp -d)"
+mkdir -p "${NVM_DIR}/alias" "${NVM_DIR}/versions/io.js/v3.3.1/bin"
+printf '#!/bin/sh\n' > "${NVM_DIR}/versions/io.js/v3.3.1/bin/node"
+chmod +x "${NVM_DIR}/versions/io.js/v3.3.1/bin/node"
+
+nvm_ls() { echo "nvm_ls: $1"; }
+
+try nvm_version v9.9.9
+[ "_${CAPTURED_STDOUT}" = '_N/A' ] || die "missing exact version: expected >N/A<; got >${CAPTURED_STDOUT}<"
+[ "_${CAPTURED_EXIT_CODE}" = '_3' ] || die "missing exact version: expected exit code 3; got ${CAPTURED_EXIT_CODE}"
+
+try nvm_version '--lts v9.9.9'
+[ "_${CAPTURED_STDOUT}" = '_N/A' ] || die "missing exact version after --lts: expected >N/A<; got >${CAPTURED_STDOUT}<"
+[ "_${CAPTURED_EXIT_CODE}" = '_3' ] || die "missing exact version after --lts: expected exit code 3; got ${CAPTURED_EXIT_CODE}"
+
+echo v9.9.9 > "${NVM_DIR}/alias/default"
+try nvm_resolve_local_alias default
+[ "_${CAPTURED_STDOUT}" = '_N/A' ] || die "default alias to a missing exact version: expected >N/A<; got >${CAPTURED_STDOUT}<"
+[ "_${CAPTURED_EXIT_CODE}" = '_3' ] || die "default alias to a missing exact version: expected exit code 3; got ${CAPTURED_EXIT_CODE}"
+
+try nvm_explain_excluded_version v9.9.9
+[ "_${CAPTURED_STDOUT}" = '_' ] || die "explaining a missing exact version: expected no output; got >${CAPTURED_STDOUT}<"
+[ "_${CAPTURED_EXIT_CODE}" = '_1' ] || die "explaining a missing exact version: expected exit code 1; got ${CAPTURED_EXIT_CODE}"
+
+# an io.js version with the same number is installed, so the full lookup finds it
+try nvm_version v3.3.1
+[ "_${CAPTURED_STDOUT}" = '_nvm_ls: v3.3.1' ] || die "io.js version: expected the full lookup; got >${CAPTURED_STDOUT}<"
+
+# an alias with the exact name takes precedence
+echo v3.3.1 > "${NVM_DIR}/alias/v9.9.9"
+try nvm_version v9.9.9
+[ "_${CAPTURED_STDOUT}" = '_nvm_ls: v9.9.9' ] || die "alias named like a version: expected the full lookup; got >${CAPTURED_STDOUT}<"
+
+cleanup

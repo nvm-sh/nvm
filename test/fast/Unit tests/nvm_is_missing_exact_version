@@ -1,0 +1,49 @@
+#!/bin/sh
+
+cleanup () {
+  rm -rf "$NVM_DIR"
+  unset -f die cleanup
+  unset NVM_DIR NODE_PATH
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+set -ex
+
+NVM_DIR=$(mktemp -d)
+NODE_PATH="$NVM_DIR/versions/node"
+mkdir -p "$NODE_PATH" "$NVM_DIR/alias"
+
+# nvm_is_missing_exact_version is available
+type nvm_is_missing_exact_version > /dev/null 2>&1 || die 'nvm_is_missing_exact_version is not available'
+
+# no parameter is not a missing exact version
+! nvm_is_missing_exact_version || die 'no parameter should fail'
+
+# an exact version that is not installed is missing
+nvm_is_missing_exact_version 'v26.14.0' || die 'v26.14.0 is not installed and should succeed'
+
+# an installed exact version is not missing
+mkdir -p "$NODE_PATH/v26.14.0/bin"
+touch "$NODE_PATH/v26.14.0/bin/node"
+chmod +x "$NODE_PATH/v26.14.0/bin/node"
+! nvm_is_missing_exact_version 'v26.14.0' || die 'v26.14.0 is installed and should fail'
+
+# an installed io.js version with the same number is not missing
+mkdir -p "$NVM_DIR/versions/io.js/v3.3.1/bin"
+touch "$NVM_DIR/versions/io.js/v3.3.1/bin/node"
+chmod +x "$NVM_DIR/versions/io.js/v3.3.1/bin/node"
+! nvm_is_missing_exact_version 'v3.3.1' || die 'iojs-v3.3.1 is installed, so v3.3.1 should fail'
+
+# an alias with the exact name takes precedence
+echo 'v26.14.0' > "$NVM_DIR/alias/v27.0.0"
+! nvm_is_missing_exact_version 'v27.0.0' || die 'an alias named v27.0.0 should fail'
+
+# anything that is not a plain vX.Y.Z is left to the full lookup
+for VERSION in 26.14.0 v26 v26.14 v26.14.0.1 v26..0 v26.14. v26.14.0-rc.1 'lts/*' node iojs-v3.3.2 'v1.2.3 '; do
+  ! nvm_is_missing_exact_version "$VERSION" || die "$VERSION should fail"
+done
+
+cleanup
