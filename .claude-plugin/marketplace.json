@@ -1,0 +1,24 @@
+{
+  "name": "nvm",
+  "description": "The nvm agent skills for Claude Code",
+  "owner": {
+    "name": "nvm-sh",
+    "url": "https://github.com/nvm-sh"
+  },
+  "plugins": [
+    {
+      "name": "nvm",
+      "displayName": "nvm",
+      "source": "./plugins/nvm",
+      "description": "Install nvm, switch Node.js versions, use .nvmrc and LTS aliases, and troubleshoot common shell setup issues.",
+      "category": "development",
+      "keywords": [
+        "nvm",
+        "node",
+        "nodejs",
+        "version-manager",
+        "shell"
+      ]
+    }
+  ]
+}
