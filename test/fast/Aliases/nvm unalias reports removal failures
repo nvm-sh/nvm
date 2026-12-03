@@ -1,0 +1,25 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+NVM_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
+export NVM_DIR
+mkdir "${NVM_DIR}/alias" || die 'could not create the alias directory'
+trap 'chmod u+w "${NVM_DIR}/alias"; rm -rf "${NVM_DIR}"' EXIT
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh --no-use || die 'could not source nvm.sh'
+set --
+
+echo 'v20.1.1' > "${NVM_DIR}/alias/project" || die 'could not create the alias'
+chmod a-w "${NVM_DIR}/alias" || die 'could not make the alias directory read-only'
+if [ -w "${NVM_DIR}/alias" ]; then
+  echo 'can still write to the read-only alias directory; skipping'
+  exit 0
+fi
+
+OUTPUT="$(nvm unalias project 2>"${NVM_DIR}/stderr")" && die 'expected unalias to fail'
+[ -z "${OUTPUT}" ] || die "unexpected stdout from failed unalias: ${OUTPUT}"
+command grep -F -q '/alias/project' "${NVM_DIR}/stderr" || die 'missing the removal error'
+[ "$(nvm_alias project)" = 'v20.1.1' ] || die 'the alias should still exist'

@@ -7268,7 +7268,7 @@ nvm() {
 
       local NVM_ALIAS_ORIGINAL
       NVM_ALIAS_ORIGINAL="$(nvm_alias "${1}")"
-      command rm -f "${NVM_ALIAS_DIR}/${1}"
+      command rm -f "${NVM_ALIAS_DIR}/${1}" || return $?
       # flags, like `--lts`, are separate arguments, before the quoted target
       local NVM_ALIAS_ORIGINAL_FLAGS
       NVM_ALIAS_ORIGINAL_FLAGS=''
