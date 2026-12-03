@@ -1056,7 +1056,10 @@ nvm_process_nvmrc_content() {
   NVMRC_CONTENT="${1-}"
   local lines
 
-  lines=$(nvm_echo "${NVMRC_CONTENT}" | command sed 's/#.*//' | command sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | nvm_grep -v '^$')
+  # a UTF-8 byte order mark is not part of the version
+  local NVM_NVMRC_BOM
+  NVM_NVMRC_BOM="$(command printf '\357\273\277')"
+  lines=$(nvm_echo "${NVMRC_CONTENT}" | command sed "1s/^${NVM_NVMRC_BOM}//;s/#.*//" | command sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | nvm_grep -v '^$')
 
   if [ -z "$lines" ]; then
     nvm_nvmrc_invalid_msg "${lines}"
