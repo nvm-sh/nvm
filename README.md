@@ -67,6 +67,7 @@
 - [Problems](#problems)
 - [macOS Troubleshooting](#macos-troubleshooting)
 - [WSL Troubleshooting](#wsl-troubleshooting)
+- [Agent skills](#agent-skills)
 - [Maintainers](#maintainers)
 - [Project Support](#project-support)
 - [Enterprise Support](#enterprise-support)
@@ -1304,6 +1305,20 @@ You can check the contents of the file by running:
   ```sh
   cat /etc/resolv.conf
   ```
+
+## Agent skills
+
+This repository ships an agent-agnostic plugin marketplace so coding agents can learn to install nvm, switch Node.js versions, and troubleshoot common issues.
+
+- Marketplace manifest: [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json)
+- Plugin (skills + listings): [`plugins/nvm`](plugins/nvm)
+
+Agents that support the `.agents/plugins` marketplace layout can add this repository as a marketplace and enable the `nvm` plugin from it.
+
+Additional client-specific entry points (optional):
+
+- **Claude Code:** `claude plugin marketplace add <owner>/<repo>` then `claude plugin install nvm@nvm` (see [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json)).
+- **Codex:** add this repository as a marketplace and enable `nvm@nvm` (see [`plugins/nvm/.codex-plugin/plugin.json`](plugins/nvm/.codex-plugin/plugin.json)).
 
 ## Maintainers
 
