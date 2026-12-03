@@ -1,0 +1,19 @@
+{
+  "name": "nvm",
+  "version": "0.41.0",
+  "description": "Teach coding agents to install nvm, manage Node.js versions, and troubleshoot common nvm issues.",
+  "author": {
+    "name": "nvm-sh",
+    "url": "https://github.com/nvm-sh"
+  },
+  "homepage": "https://github.com/nvm-sh/nvm",
+  "repository": "https://github.com/nvm-sh/nvm",
+  "license": "MIT",
+  "keywords": [
+    "nvm",
+    "node",
+    "nodejs",
+    "version-manager",
+    "shell"
+  ]
+}

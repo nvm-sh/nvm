@@ -1,0 +1,42 @@
+{
+  "name": "nvm",
+  "version": "0.41.0",
+  "description": "Teach coding agents to install nvm, manage Node.js versions, and troubleshoot common nvm issues.",
+  "author": {
+    "name": "nvm-sh",
+    "url": "https://github.com/nvm-sh"
+  },
+  "homepage": "https://github.com/nvm-sh/nvm",
+  "repository": "https://github.com/nvm-sh/nvm",
+  "license": "MIT",
+  "keywords": [
+    "nvm",
+    "node",
+    "nodejs",
+    "version-manager",
+    "shell"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "nvm",
+    "shortDescription": "Install and switch Node.js versions with nvm",
+    "longDescription": "nvm (Node Version Manager) is a POSIX shell function that installs and switches Node.js versions per user and per shell. These skills cover installing nvm, core workflows (install/use/ls, .nvmrc, LTS aliases, mirrors, and package migration), and troubleshooting profile, PATH, npm prefix, macOS, WSL, and Alpine issues.",
+    "developerName": "nvm-sh",
+    "category": "Coding",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/nvm-sh/nvm",
+    "privacyPolicyURL": "https://privacy-policy.openjsf.org/",
+    "termsOfServiceURL": "https://terms-of-use.openjsf.org/",
+    "defaultPrompt": [
+      "Install nvm and the latest LTS Node.js",
+      "Switch this project to the version in .nvmrc",
+      "Fix nvm: command not found in my shell"
+    ],
+    "brandColor": "#F4DD4B",
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png"
+  }
+}
