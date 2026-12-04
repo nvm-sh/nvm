@@ -4951,7 +4951,8 @@ nvm_node_version_has_solaris_binary() {
 # Succeeds if $VERSION represents a version (node, io.js or merged) that has a
 # Solaris binary, fails otherwise.
 nvm_has_solaris_binary() {
-  local VERSION="${1-}"
+  local VERSION
+  VERSION="${1-}"
   if nvm_is_merged_node_version "${VERSION}"; then
     return 0 # All merged node versions have a Solaris binary
   elif nvm_is_iojs_version "${VERSION}"; then
@@ -5586,7 +5587,8 @@ nvm() {
         nvm_err "wget: not found"
       fi
 
-      local NVM_TEST_TOOLS NVM_ADD_TEST_TOOLS
+      local NVM_TEST_TOOLS
+      local NVM_ADD_TEST_TOOLS
       NVM_TEST_TOOLS="git grep"
       NVM_ADD_TEST_TOOLS="sed cut basename rm mkdir xargs"
       if [ "darwin" != "$(nvm_get_os)" ] && [ "freebsd" != "$(nvm_get_os)" ]; then

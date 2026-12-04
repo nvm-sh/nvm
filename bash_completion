@@ -46,7 +46,10 @@ EOF
 # Update the locals in __nvm_candidates from completed words only. A nonzero return
 # hands completion back to the shell (e.g. for an exec command or a -j value).
 __nvm_parse_context() {
-  local i word next rest
+  local i
+  local word
+  local next
+  local rest
   rest="${COMP_LINE-}"
   rest="${rest#*"${COMP_WORDS[0]}"}"
   rest="${rest#*"${subcommand}"}"
@@ -118,7 +121,9 @@ __nvm_parse_context() {
 }
 
 __nvm_options() {
-  local flags lts_flags="${lts}"
+  local flags
+  local lts_flags
+  lts_flags="${lts}"
   if [[ -z "${only}" && ",${NVM_ONLY_SELECTED}," != *,lts,* ]]; then
     lts_flags=''
   fi
@@ -149,7 +154,8 @@ __nvm_options() {
     *) return 0 ;;
   esac
   # Only split our fixed option lists, never user-supplied words.
-  local IFS=' '
+  local IFS
+  IFS=' '
   # shellcheck disable=SC2086
   __nvm_complete ${flags}
 }
@@ -157,7 +163,10 @@ __nvm_options() {
 # Bash needs literal prefix filtering; zsh's compadd matches the candidates itself.
 __nvm_candidates() {
   if [[ -n ${ZSH_VERSION-} ]]; then emulate -L sh; fi
-  local current_word="${1}" match_prefix="${2-}"
+  local current_word
+  current_word="${1}"
+  local match_prefix
+  match_prefix="${2-}"
   COMPREPLY=()
   if (( COMP_CWORD == 1 )); then
     case "${current_word}" in
@@ -171,7 +180,8 @@ __nvm_candidates() {
     return 0
   fi
 
-  local subcommand="${COMP_WORDS[1]}"
+  local subcommand
+  subcommand="${COMP_WORDS[1]}"
   case "${subcommand}" in
     help | -h | --help | --no-colors)
       if (( COMP_CWORD == 2 )); then
@@ -184,11 +194,31 @@ __nvm_candidates() {
       ;;
   esac
 
-  local arg_count=0 end_options=0
-  local only='--only=' lts='--lts --lts=' no_alias='--no-alias'
-  local build_mode='-s -b' save='--save' alias_target='--alias= --default' reinstall='--reinstall-packages-from='
-  local delete_prefix='--delete-prefix'
-  local NVM_ONLY_SELECTED="${NVM_ONLY_SELECTED-}"
+  local arg_count
+  arg_count=0
+  local end_options
+  end_options=0
+  local only
+  only='--only='
+  local lts
+  lts='--lts --lts='
+  local no_alias
+  no_alias='--no-alias'
+  local build_mode
+  build_mode='-s -b'
+  local save
+  save='--save'
+  local alias_target
+  alias_target='--alias= --default'
+  local reinstall
+  reinstall='--reinstall-packages-from='
+  local delete_prefix
+  delete_prefix='--delete-prefix'
+  # a bare `local` would discard the inherited value
+  local only_selected
+  only_selected="${NVM_ONLY_SELECTED-}"
+  local NVM_ONLY_SELECTED
+  NVM_ONLY_SELECTED="${only_selected}"
   __nvm_parse_context || return 0
   if (( ! end_options )); then
     case "${current_word}" in
@@ -232,7 +262,8 @@ __nvm_candidates() {
 }
 
 __nvm() {
-  local current_word="${2-${COMP_WORDS[COMP_CWORD]}}"
+  local current_word
+  current_word="${2-${COMP_WORDS[COMP_CWORD]}}"
   if [[ "${current_word}" == *\\* && "${COMP_WORDS[COMP_CWORD]}" == "${current_word}"* ]]; then
     # Readline returns the escapes it inserted for an unquoted common prefix.
     # shellcheck disable=SC2162
@@ -243,7 +274,12 @@ __nvm() {
 
 __nvm_complete_command() {
   __nvm "$@"
-  local i quoted single_quote_escape="'\\''" history_escape="\"'!'\""
+  local i
+  local quoted
+  local single_quote_escape
+  single_quote_escape="'\\''"
+  local history_escape
+  history_escape="\"'!'\""
   for (( i = 0; i < ${#COMPREPLY[@]}; i++ )); do
     # Quote for the argument Readline is inserting into, not as a path:
     # a same-named directory must not add a slash to an alias.
@@ -282,12 +318,20 @@ if [[ -n ${ZSH_VERSION-} ]]; then
   # ZLE supplies words, CURRENT, and PREFIX when it invokes the completer.
   # shellcheck disable=SC2154
   __nvm_zsh_complete() {
-    local COMP_CWORD=$((CURRENT - 1)) COMP_LINE="${words[*]}"
-    local -a COMP_WORDS COMPREPLY value_flags arguments
+    local COMP_CWORD
+    COMP_CWORD=$((CURRENT - 1))
+    local COMP_LINE
+    COMP_LINE="${words[*]}"
+    local -a COMP_WORDS
+    local -a COMPREPLY
+    local -a value_flags
+    local -a arguments
     COMP_WORDS=("${words[@]}")
     __nvm_candidates "${PREFIX}"
 
-    local word ret=1
+    local word
+    local ret
+    ret=1
     for word in "${COMPREPLY[@]}"; do
       case "${word}" in
         -*=) value_flags+=("${word}") ;;
