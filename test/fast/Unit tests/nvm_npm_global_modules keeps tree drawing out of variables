@@ -1,0 +1,61 @@
+#!/bin/sh
+
+TEST_DIR=''
+
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+  unset -f nvm nvm_npm nvm_echo
+  unset MOCK_NPM_OUTPUT
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+\. ../../common.sh
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temp dir'
+
+nvm() {
+  return 0
+}
+
+nvm_npm() {
+  printf '%s\n' "${MOCK_NPM_OUTPUT}"
+}
+
+# every variable the function prints passes through here
+nvm_echo() {
+  printf '%s\n' "$*" >> "${TEST_DIR}/echoed"
+  printf '%s\n' "$*"
+}
+
+MOCK_NPM_OUTPUT='/fake/lib
+├── @scope/pkg@1.2.3
+├── lodash@4.17.21 extraneous
+├── npm@10.0.0
+├── linked@0.0.1 -> /home/u/linked
+└── corepack@0.20.0'
+
+try nvm_npm_global_modules v1.2.3
+EXPECTED='@scope/pkg@1.2.3 lodash@4.17.21 //// /home/u/linked'
+[ "_${CAPTURED_STDOUT}" = "_${EXPECTED}" ] || die "unicode tree: got >${CAPTURED_STDOUT}<, expected >${EXPECTED}<"
+[ -s "${TEST_DIR}/echoed" ] || die 'nvm_echo was not called'
+if LC_ALL=C command grep -n '[^[:print:]]' "${TEST_DIR}/echoed" >/dev/null; then
+  die "npm's tree drawing reached a variable: >$(cat "${TEST_DIR}/echoed")<"
+fi
+
+MOCK_NPM_OUTPUT='/fake/lib
++-- @scope/pkg@1.2.3
++-- lodash@4.17.21 extraneous
++-- npm@10.0.0
++-- linked@0.0.1 -> /home/u/linked
+`-- corepack@0.20.0'
+
+try nvm_npm_global_modules v1.2.3
+[ "_${CAPTURED_STDOUT}" = "_${EXPECTED}" ] || die "ascii tree: got >${CAPTURED_STDOUT}<, expected >${EXPECTED}<"
+
+cleanup
