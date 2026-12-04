@@ -1,0 +1,42 @@
+#!/bin/sh
+
+cleanup () {
+  unset -f nvm nvm_npm
+  unset MOCK_NPM_OUTPUT
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+\. ../../common.sh
+
+nvm() {
+  return 0
+}
+
+nvm_npm() {
+  printf '%s\n' "${MOCK_NPM_OUTPUT}"
+}
+
+# older npm ends its `npm ls` output with a blank line
+MOCK_NPM_OUTPUT='/fake/lib
+├── object-is@0.0.0
+├── linked@0.0.1 -> /home/u/linked
+└── npm@5.6.0
+
+'
+
+try nvm_npm_global_modules v9.7.0
+EXPECTED='object-is@0.0.0 //// /home/u/linked'
+[ "_${CAPTURED_STDOUT}" = "_${EXPECTED}" ] || die "blank lines: got >${CAPTURED_STDOUT}<, expected >${EXPECTED}<"
+
+MOCK_NPM_OUTPUT='/fake/lib
+
+'
+
+try nvm_npm_global_modules v9.7.0
+[ "_${CAPTURED_STDOUT}" = '_ //// ' ] || die "only blank lines: got >${CAPTURED_STDOUT}<, expected > //// <"
+
+cleanup

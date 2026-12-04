@@ -4740,7 +4740,7 @@ nvm_npm_global_modules() {
   local VERSION
   VERSION="$1"
   # npm's tree drawing becomes ASCII before reaching a variable: dash 0.5.13.5 on arm64 corrupts it
-  NPMLIST=$(nvm use "${VERSION}" >/dev/null && nvm_npm list -g --depth=0 2>/dev/null | command sed -e '1d' -e '/UNMET PEER DEPENDENCY/d' -e 's/^[^[:alnum:]@(]*/- /')
+  NPMLIST=$(nvm use "${VERSION}" >/dev/null && nvm_npm list -g --depth=0 2>/dev/null | command sed -e '1d' -e '/UNMET PEER DEPENDENCY/d' -e 's/^[^[:alnum:]@(]*\([[:alnum:]@(]\)/- \1/')
 
   local INSTALLS
   INSTALLS=$(nvm_echo "${NPMLIST}" | command sed -e '/ -> / d' -e '/\(empty\)/ d' -e 's/^.* \(.*@[^ ]*\).*/\1/' -e '/^npm@[^ ]*.*$/ d' -e '/^corepack@[^ ]*.*$/ d' | command xargs)
