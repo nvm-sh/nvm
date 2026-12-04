@@ -46,6 +46,8 @@ jobs:
             unofficial-builds.nodejs.org:443
             dl-cdn.alpinelinux.org:443
             dl-cdn.alpinelinux.org:80
+            cdn.alpinelinux.org:443
+            cdn.alpinelinux.org:80
             registry-1.docker.io:443
             auth.docker.io:443
             mirror.gcr.io:443
@@ -155,6 +157,8 @@ jobs:
             unofficial-builds.nodejs.org:443
             dl-cdn.alpinelinux.org:443
             dl-cdn.alpinelinux.org:80
+            cdn.alpinelinux.org:443
+            cdn.alpinelinux.org:80
             registry-1.docker.io:443
             auth.docker.io:443
             mirror.gcr.io:443
