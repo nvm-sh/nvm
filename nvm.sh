@@ -7217,7 +7217,7 @@ nvm() {
         if [ "${NVM_VERSION}" = 'N/A' ] && ! nvm_explain_excluded_version "${NVM_TARGET}"; then
           nvm_err "! WARNING: Version '${NVM_TARGET}' does not exist."
         fi
-        nvm_make_alias "${NVM_ALIAS}" "${NVM_TARGET}"
+        nvm_make_alias "${NVM_ALIAS}" "${NVM_TARGET}" || return $?
         NVM_NO_COLORS="${NVM_NO_COLORS-}" NVM_CURRENT="${NVM_CURRENT-}" DEFAULT=false nvm_print_formatted_alias "${NVM_ALIAS}" "${NVM_TARGET}" "${NVM_VERSION}"
       elif [ -n "${NVM_ALIAS_FLAGS}" ]; then
         nvm_err "\`${NVM_ALIAS_FLAGS}\` needs a target version, like \`nvm alias ${NVM_ALIAS#--} ${NVM_ALIAS_FLAGS} node\`."
