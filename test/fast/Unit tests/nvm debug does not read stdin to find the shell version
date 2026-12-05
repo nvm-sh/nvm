@@ -55,4 +55,28 @@ case "${OUTPUT}" in
   *) die "nvm debug should not let the shell read stdin for its version; got >${OUTPUT}<" ;;
 esac
 
+# `/etc/issue` is consulted first; when its first line is only escape sequences,
+# like Fedora's `\S`, the OS version comes from `/etc/os-release` instead
+if [ -r /etc/issue ] && [ -r /etc/os-release ] && [ "$(nvm_get_os)" != 'darwin' ]; then
+  EXPECTED_OS_VERSION="$(. /etc/os-release && echo "${NAME}" "${VERSION}")"
+
+  mkdir "${TMP_DIR}/issue-bin" || die 'could not make the fake head dir'
+  cat > "${TMP_DIR}/issue-bin/head" <<FAKE
+#!/bin/sh
+if [ "\$*" = '-n 1 /etc/issue' ]; then
+  printf '%s\n' '\\S'
+  exit 0
+fi
+PATH='${PATH}' exec head "\$@"
+FAKE
+  chmod +x "${TMP_DIR}/issue-bin/head" || die 'could not make the fake head'
+
+  OUTPUT="$(PATH="${TMP_DIR}/issue-bin:${PATH}" nvm debug 2>&1 </dev/null)"
+  case "${OUTPUT}" in
+    *"OS version: ${EXPECTED_OS_VERSION}
+"*) ;;
+    *) die "nvm debug should print NAME and VERSION from /etc/os-release, >${EXPECTED_OS_VERSION}<; got >${OUTPUT}<" ;;
+  esac
+fi
+
 cleanup

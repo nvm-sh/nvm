@@ -5591,7 +5591,7 @@ nvm() {
         NVM_OS_VERSION="$(command head -n 1 /etc/issue | command sed 's/\\.//g')"
         if [ -z "${NVM_OS_VERSION}" ] && [ -r "/etc/os-release" ]; then
           # shellcheck disable=SC1091
-          NVM_OS_VERSION="$(. /etc/os-release && echo "${NAME}" "${NVM_VERSION}")"
+          NVM_OS_VERSION="$(. /etc/os-release && echo "${NAME}" "${VERSION}")"
         fi
       fi
       if [ -n "${NVM_OS_VERSION}" ]; then
