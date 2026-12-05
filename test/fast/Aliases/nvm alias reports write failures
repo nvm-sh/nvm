@@ -1,0 +1,27 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+NVM_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
+export NVM_DIR
+trap 'rm -rf "${NVM_DIR}"' EXIT
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh --no-use || die 'could not source nvm.sh'
+set --
+
+# a directory where the alias file goes makes the write fail, even as root
+mkdir -p "${NVM_DIR}/alias/project" || die 'could not create a directory at the alias path'
+
+OUTPUT="$(nvm alias project v20.1.1 2>"${NVM_DIR}/stderr")" && die 'expected nvm alias to fail when the alias cannot be written'
+[ -z "${OUTPUT}" ] || die "a failed alias write should not print a mapping; got >${OUTPUT}<"
+command grep -F -q '/alias/project' "${NVM_DIR}/stderr" || die "missing the write error; got >$(cat "${NVM_DIR}/stderr")<"
+[ -d "${NVM_DIR}/alias/project" ] || die 'the directory at the alias path should be untouched'
+
+OUTPUT="$(nvm alias other v20.1.1 2>/dev/null)" || die 'expected nvm alias to succeed when the alias can be written'
+case "${OUTPUT}" in
+  other*v20.1.1*) ;;
+  *) die "a successful alias write should print the mapping; got >${OUTPUT}<" ;;
+esac
+[ "$(nvm_alias other)" = 'v20.1.1' ] || die "the alias should be written; got >$(nvm_alias other)<"
