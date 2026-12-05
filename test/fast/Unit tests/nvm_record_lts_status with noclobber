@@ -1,0 +1,47 @@
+#!/bin/sh
+
+ORIG_NVM_DIR="${NVM_DIR}"
+TMP_DIR=''
+
+cleanup () {
+  set +o noclobber
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+  NVM_DIR="${ORIG_NVM_DIR}"
+  export NVM_DIR
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+TMP_DIR="$(mktemp -d)"
+NVM_DIR="${TMP_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
+
+row () {
+  printf '%s\t2024-01-01\tsrc\t-\t-\t-\t-\t-\t-\t%s\t-\n' "$1" "$2"
+}
+
+recorded () {
+  [ -f "$(nvm_lts_status_path)" ] || die "no LTS status is recorded, so $1 has none"
+  OUTPUT="$(command awk -v version="$1" '$1 == version { lts = $2 } END { print (lts == "" ? "-" : lts) }' "$(nvm_lts_status_path)")"
+  [ "_${OUTPUT}" = "_$2" ] || die "the recorded LTS status of $1 is >${OUTPUT}<, expected >$2<"
+}
+
+# mktemp creates the file that the record is written to, which noclobber would refuse to overwrite
+set -o noclobber
+
+row v24.11.0 Krypton | nvm_record_lts_status || die 'nvm_record_lts_status should start a record with noclobber set'
+recorded v24.11.0 krypton
+
+row v26.0.0 - | nvm_record_lts_status || die 'nvm_record_lts_status should merge into a record with noclobber set'
+recorded v26.0.0 -
+recorded v24.11.0 krypton
+
+[ -z "$(command find "${NVM_DIR}" -name '.lts-status.*' -print)" ] || die "temporary files were left behind: $(command find "${NVM_DIR}" -name '.lts-status.*' -print)"
+
+cleanup

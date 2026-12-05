@@ -1,0 +1,52 @@
+#!/bin/sh
+
+WORK="$PWD/nvm_wget_with_auth_header-noclobber-work.$$"
+OLDHOME="$HOME"
+OLDTMPDIR="${TMPDIR-}"
+
+cleanup() {
+  set +o noclobber
+  unset -f nvm_wget_same_origin
+  unset WGETRC
+  rm -rf "$WORK"
+  HOME="$OLDHOME"
+  export HOME
+  TMPDIR="$OLDTMPDIR"
+  export TMPDIR
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+\. ../../../nvm.sh
+
+mkdir -p "$WORK/home" "$WORK/tmp" || die 'unable to create the work directory'
+HOME="$WORK/home"
+export HOME
+TMPDIR="$WORK/tmp"
+export TMPDIR
+unset WGETRC
+
+# records the config wget would be run with; the real one runs `command wget`
+nvm_wget_same_origin() {
+  printf '%s\n' "${WGETRC-}" >| "$WORK/wgetrc-path"
+  if [ -n "${WGETRC-}" ] && [ -f "${WGETRC}" ]; then
+    cat "${WGETRC}" >| "$WORK/wgetrc"
+  else
+    : >| "$WORK/wgetrc"
+  fi
+}
+
+# mktemp creates the config file, which noclobber would refuse to overwrite
+set -o noclobber
+
+nvm_wget_with_auth_header 'Bearer test-token' 'https://example.com/dist/index.tab' || die 'no wgetrc: expected exit code 0, got nonzero'
+[ "$(cat "$WORK/wgetrc")" = 'header = Authorization: Bearer test-token' ] || die "no wgetrc: expected only the header in the config, got >$(cat "$WORK/wgetrc")<"
+[ ! -e "$(cat "$WORK/wgetrc-path")" ] || die "no wgetrc: expected the config file to be removed, got $(cat "$WORK/wgetrc-path") left behind"
+
+printf 'tries = 7' >| "$HOME/.wgetrc"
+nvm_wget_with_auth_header 'Bearer test-token' 'https://example.com/dist/index.tab' || die 'with ~/.wgetrc: expected exit code 0, got nonzero'
+EXPECTED_RC='tries = 7
+header = Authorization: Bearer test-token'
+[ "$(cat "$WORK/wgetrc")" = "$EXPECTED_RC" ] || die "with ~/.wgetrc: expected >$EXPECTED_RC<, got >$(cat "$WORK/wgetrc")<"
+[ -z "$(ls -A "$WORK/tmp")" ] || die "expected \$TMPDIR to be empty, got: $(ls -A "$WORK/tmp")"
+
+cleanup
