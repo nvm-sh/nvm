@@ -1,0 +1,43 @@
+#!/bin/sh
+
+TMP_DIR=''
+
+cleanup () {
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+# `/etc/issue` is consulted first; when its first line is only escape sequences,
+# like Fedora's `\S`, the OS version comes from `/etc/os-release` instead
+if [ ! -r /etc/issue ] || [ ! -r /etc/os-release ] || [ "$(nvm_get_os)" = 'darwin' ]; then
+  exit 0
+fi
+
+TMP_DIR="$(mktemp -d)"
+
+EXPECTED_OS_VERSION="$(. /etc/os-release && echo "${NAME}" "${VERSION}")"
+
+cat > "${TMP_DIR}/head" <<FAKE
+#!/bin/sh
+if [ "\$*" = '-n 1 /etc/issue' ]; then
+  printf '%s\n' '\\S'
+  exit 0
+fi
+PATH='${PATH}' exec head "\$@"
+FAKE
+chmod +x "${TMP_DIR}/head" || die 'could not make the fake head'
+
+OUTPUT="$(PATH="${TMP_DIR}:${PATH}" nvm debug 2>&1 </dev/null)"
+case "${OUTPUT}" in
+  *"OS version: ${EXPECTED_OS_VERSION}
+"*) ;;
+  *) die "nvm debug should print NAME and VERSION from /etc/os-release, >${EXPECTED_OS_VERSION}<; got >${OUTPUT}<" ;;
+esac
+
+cleanup
