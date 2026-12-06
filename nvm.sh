@@ -6472,7 +6472,7 @@ nvm() {
           esac
         done
         if [ "_${NVM_ALIAS_TARGET}" = "_${NVM_VERSION}" ]; then
-          nvm unalias "$(command basename "${NVM_ALIAS_FILE}")"
+          nvm unalias "$(command basename "${NVM_ALIAS_FILE}")" || NVM_UNINSTALL_FAILED=1
         fi
       done
       return "${NVM_UNINSTALL_FAILED}"

@@ -1,0 +1,64 @@
+#!/bin/sh
+
+export ORIG_PATH="${PATH}"
+TMP_DIR=''
+
+cleanup () {
+  PATH="${ORIG_PATH}"
+  export PATH
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+}
+
+die () { echo "$@" ; exit 1; }
+
+TMP_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
+[ -n "${TMP_DIR}" ] || die 'empty temporary directory'
+trap 'STATUS=$?; cleanup || [ "${STATUS}" -ne 0 ] || STATUS=1; exit "${STATUS}"' 0
+NVM_DIR="${TMP_DIR}/nvm"
+export NVM_DIR
+export LC_ALL=C
+unset NVM_DEBUG NVM_ONLY NVM_ONLY_SELECTED
+mkdir -p "${NVM_DIR}/alias" "${TMP_DIR}/bin" || die 'could not create test directories'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+make_fake_node v20.0.0 || die 'could not create node v20.0.0'
+make_fake_node v22.0.0 || die 'could not create node v22.0.0'
+[ "$("$(nvm_version_path v20.0.0)/bin/node" -v)" = v20.0.0 ] || die 'invalid v20.0.0 fixture'
+[ "$("$(nvm_version_path v22.0.0)/bin/node" -v)" = v22.0.0 ] || die 'invalid v22.0.0 fixture'
+nvm_make_alias a-fails v20.0.0 || die 'could not create failing alias'
+nvm_make_alias b-removes v20.0.0 || die 'could not create removable alias'
+nvm_make_alias z-keeps v22.0.0 || die 'could not create unrelated alias'
+
+# Fail only the first alias removal, even when running as root.
+printf '%s\n' '#!/bin/sh' \
+  'if [ "$#" -eq 2 ] && [ "$1" = -f ] && [ "$2" = "${NVM_DIR}/alias/a-fails" ]; then' \
+  '  printf "mock rm failure: %s\n" "$2" >&2; exit 42' \
+  'fi' \
+  'PATH="${ORIG_PATH}" exec rm "$@"' > "${TMP_DIR}/bin/rm" || die 'could not write mock rm'
+chmod +x "${TMP_DIR}/bin/rm" || die 'could not make mock executable'
+PATH="${TMP_DIR}/bin:${ORIG_PATH}"
+export PATH
+
+OUTPUT="$(set +x; nvm uninstall v20.0.0 2>"${TMP_DIR}/stderr")" && STATUS=0 || STATUS=$?
+[ "${STATUS}" -ne 0 ] || die 'uninstall should report the alias cleanup failure'
+command grep -F -q "mock rm failure: ${NVM_DIR}/alias/a-fails" "${TMP_DIR}/stderr" || die 'missing alias removal diagnostic'
+case "${OUTPUT}" in
+  *'Deleted alias a-fails'*) die 'failed alias removal should not report success' ;;
+esac
+[ ! -e "$(nvm_version_path v20.0.0)" ] || die 'the version directory should still be removed'
+[ "$(cat "${NVM_DIR}/alias/a-fails")" = v20.0.0 ] || die 'the failed alias removal should leave its file in place'
+[ ! -e "${NVM_DIR}/alias/b-removes" ] || die 'uninstall should continue removing later matching aliases'
+[ "$(cat "${NVM_DIR}/alias/z-keeps")" = v22.0.0 ] || die 'uninstall should preserve unrelated aliases'
+
+# The version is gone, so repair the remaining alias directly.
+PATH="${ORIG_PATH}"
+export PATH
+nvm unalias a-fails >/dev/null || die 'could not remove the remaining alias'
+[ ! -e "${NVM_DIR}/alias/a-fails" ] || die 'remaining alias should be removed'
