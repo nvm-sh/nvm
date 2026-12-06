@@ -7611,7 +7611,9 @@ nvm_install_default_packages() {
   nvm_echo "Installing default global packages from ${NVM_DIR}/default-packages..."
   nvm_echo "npm install -g --quiet ${DEFAULT_PACKAGES}"
 
-  if ! nvm_echo "${DEFAULT_PACKAGES}" | (nvm_cd_root && command xargs npm install -g --quiet); then
+  # Escape the characters xargs interprets in unquoted input.
+  if ! DEFAULT_PACKAGES="$(nvm_echo "${DEFAULT_PACKAGES}" | LC_ALL=C command sed "s/[\"'\\\\]/\\\\&/g")" \
+    || ! nvm_echo "${DEFAULT_PACKAGES}" | (nvm_cd_root && command xargs npm install -g --quiet); then
     nvm_err "Failed installing default packages. Please check if your default-packages file or a package in it has problems!"
     return 3
   fi
