@@ -17,9 +17,31 @@ export NVM_DIR
 for v in v0.10.48 v0.12.18 v12.0.0 v12.1.0 v12.2.0 v16.0.0 v16.1.0 v18.20.5 v18.20.7 v20.0.0 v20.1.0 v22.0.0 v22.1.0 v22.2.0; do
   make_fake_node "${v}" || die "make_fake_node ${v} failed"
 done
-# An incomplete install, with no node binary, is not offered for removal.
-mkdir -p "$(nvm_version_path v14.0.0)"
-make_fake_node v14.1.0 || die 'make_fake_node v14.1.0 failed'
+# Incomplete installs neither displace the newest complete install nor get removed.
+for v in v0.10.49 v14.0.0 v14.1.1 iojs-v3.3.2; do
+  VERSION_PATH="$(nvm_version_path "${v}")" && [ -n "${VERSION_PATH}" ] || die "missing path for ${v}"
+  mkdir -p "${VERSION_PATH}" || die "incomplete install fixture ${v} failed"
+  ! nvm_is_version_installed "${v}" || die "${v} should be incomplete"
+done
+for v in v14.1.0 v15.0.0 v15.0.1 v17.0.0 v17.0.1 v18.20.4; do
+  make_fake_node "${v}" || die "make_fake_node ${v} failed"
+done
+VERSION_PATH="$(nvm_version_path v15.0.1)" && [ -n "${VERSION_PATH}" ] || die 'missing empty binary path'
+: > "${VERSION_PATH}/bin/node" || die 'unable to empty node binary'
+[ -x "${VERSION_PATH}/bin/node" ] && [ ! -s "${VERSION_PATH}/bin/node" ] || die 'invalid empty binary fixture'
+# Cover a dangling npm link both newer and older than a complete install.
+for v in v17.0.1 v18.20.4; do
+  VERSION_PATH="$(nvm_version_path "${v}")" && [ -n "${VERSION_PATH}" ] || die "missing npm symlink path for ${v}"
+  ln -s missing-npm "${VERSION_PATH}/bin/npm" || die "unable to create dangling npm link for ${v}"
+  [ -h "${VERSION_PATH}/bin/npm" ] && [ ! -e "${VERSION_PATH}/bin/npm" ] || die "invalid npm symlink fixture for ${v}"
+done
+for v in v15.0.1 v17.0.1 v18.20.4; do
+  nvm_is_version_installed "${v}" || die "${v} should pass the executable-only check"
+  ! nvm_validate_install "${v}" 2>/dev/null || die "${v} should fail install validation"
+done
+for v in v14.1.0 v15.0.0 v17.0.0; do
+  nvm_validate_install "${v}" || die "${v} should be a complete install"
+done
 make_fake_iojs v3.3.0 || die 'make_fake_iojs v3.3.0 failed'
 make_fake_iojs v3.3.1 || die 'make_fake_iojs v3.3.1 failed'
 
@@ -44,7 +66,11 @@ mkdir "${TEMP_NVM_DIR}/system-bin"
 printf '#!/bin/sh\necho v22.3.0\n' > "${TEMP_NVM_DIR}/system-bin/node"
 chmod +x "${TEMP_NVM_DIR}/system-bin/node"
 PATH="${TEMP_NVM_DIR}/system-bin:${PATH}"
-nvm_ls | grep -q '^ *system' || die "the system node stub is not listed: $(nvm_ls)"
+LIST="$(nvm_ls)" || die "nvm_ls failed: ${LIST}"
+printf '%s\n' "${LIST}" | grep -q '^ *system' || die "the system node stub is not listed: ${LIST}"
+for v in v0.10.49 v14.0.0 v14.1.1 v15.0.1 v17.0.1 v18.20.4 iojs-v3.3.2; do
+  printf '%s\n' "${LIST}" | grep -Fxq "${v}" || die "${v} should be listed before pruning"
+done
 
 OUTPUT="$(nvm prune --bogus 2>&1 </dev/null)"
 EXIT_CODE=$?
@@ -66,6 +92,14 @@ for v in v12.0.0 v22.1.0 iojs-v3.3.0; do
   nvm_is_version_installed "${v}" || die "the dry run removed ${v}"
 done
 
+# The same incomplete versions must not displace a complete install with --minor.
+EXPECTED_MINOR="Pruning old versions...
+Dry run: nothing will be removed.
+These versions would be removed:
+  iojs-v3.3.0"
+OUTPUT="$(set -u; nvm prune --dry-run --minor 2>&1 </dev/null)" || die "minor dry run failed: ${OUTPUT}"
+[ "${OUTPUT}" = "${EXPECTED_MINOR}" ] || die "minor dry run: expected >${EXPECTED_MINOR}<, got >${OUTPUT}<"
+
 EXPECTED_OUTPUT="Pruning old versions...
 These versions will be removed:
   iojs-v3.3.0
@@ -81,15 +115,18 @@ OUTPUT="$(set -u; nvm prune --force 2>&1 </dev/null)" || die "prune failed: ${OU
 for v in v12.0.0 v22.1.0 iojs-v3.3.0; do
   ! nvm_is_version_installed "${v}" || die "${v} should have been removed"
 done
-for v in v0.10.48 v0.12.18 v12.1.0 v12.2.0 v16.0.0 v16.1.0 v18.20.5 v18.20.7 v20.0.0 v20.1.0 v22.0.0 v22.2.0 iojs-v3.3.1; do
+for v in v0.10.48 v0.12.18 v12.1.0 v12.2.0 v14.1.0 v15.0.0 v16.0.0 v16.1.0 v17.0.0 v18.20.5 v18.20.7 v20.0.0 v20.1.0 v22.0.0 v22.2.0 iojs-v3.3.1; do
   nvm_is_version_installed "${v}" || die "${v} should have been kept"
+done
+for v in v0.10.49 v14.0.0 v14.1.1 v15.0.1 v17.0.1 v18.20.4 iojs-v3.3.2; do
+  VERSION_PATH="$(nvm_version_path "${v}")" && [ -n "${VERSION_PATH}" ] || die "missing path for ${v}"
+  [ -d "${VERSION_PATH}" ] || die "${v} should not have been removed"
 done
 for a in default partial first second lts/foo; do
   [ -f "${NVM_DIR}/alias/${a}" ] || die "alias ${a} should have been kept"
 done
 
 OUTPUT="$(nvm prune --force 2>&1 </dev/null)" || die "second prune failed: ${OUTPUT}"
-case "${OUTPUT}" in
-  *'Nothing to prune'*) ;;
-  *) die "expected nothing left to prune, got: ${OUTPUT}" ;;
-esac
+EXPECTED="Pruning old versions...
+Nothing to prune: no eligible older versions among complete installs."
+[ "${OUTPUT}" = "${EXPECTED}" ] || die "second prune: expected >${EXPECTED}<, got >${OUTPUT}<"
