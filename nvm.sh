@@ -6151,7 +6151,7 @@ nvm() {
           nvm_ensure_default_set "${NVM_provided_version}"
         fi
 
-        if [ $NVM_WRITE_TO_NVMRC -eq 1 ]; then
+        if [ $NVM_EXIT_CODE -eq 0 ] && [ $NVM_WRITE_TO_NVMRC -eq 1 ]; then
           nvm_write_nvmrc "${NVM_VERSION}"
           NVM_EXIT_CODE=$?
         fi
