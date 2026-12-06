@@ -5042,7 +5042,12 @@ nvm_is_natural_num() {
 
 nvm_write_nvmrc() {
   local VERSION_STRING
-  VERSION_STRING=$(nvm_version "${1-}")
+  if [ "${2-}" = '--resolved' ]; then
+    # Use the activated version without resolving aliases again.
+    VERSION_STRING="${1-}"
+  else
+    VERSION_STRING=$(nvm_version "${1-}")
+  fi
   if [ "${VERSION_STRING}" = '∞' ] || [ "${VERSION_STRING}" = 'N/A' ]; then
     return 1
   fi
@@ -6627,21 +6632,19 @@ nvm() {
         return 127
       fi
 
-      if [ $NVM_WRITE_TO_NVMRC -eq 1 ]; then
-        nvm_write_nvmrc "${NVM_VERSION}"
-        # .nvmrc can't store the categories that selected this version
-        if ! NVM_ONLY_SELECTED='' nvm_is_version_selected "${NVM_VERSION}" 2>/dev/null; then
-          nvm_err "Warning: ${NVM_VERSION} is not in the default version categories (${NVM_ONLY:-lts,non-lts,iojs}), so using .nvmrc needs \`--only=\`, or \`\$NVM_ONLY\`, to include it."
-        fi
-      fi
-
       if [ "_${NVM_VERSION}" = '_system' ]; then
         if nvm_has_system_node && nvm deactivate "${NVM_SILENT_ARG-}" >/dev/null 2>&1; then
+          if [ $NVM_WRITE_TO_NVMRC -eq 1 ]; then
+            nvm_write_nvmrc "${NVM_VERSION}" --resolved
+          fi
           if [ "${NVM_SILENT:-0}" -ne 1 ]; then
             nvm_echo "Now using system version of node: $(node -v 2>/dev/null)$(nvm_print_npm_version)"
           fi
           return
         elif nvm_has_system_iojs && nvm deactivate "${NVM_SILENT_ARG-}" >/dev/null 2>&1; then
+          if [ $NVM_WRITE_TO_NVMRC -eq 1 ]; then
+            nvm_write_nvmrc "${NVM_VERSION}" --resolved
+          fi
           if [ "${NVM_SILENT:-0}" -ne 1 ]; then
             nvm_echo "Now using system version of io.js: $(iojs --version 2>/dev/null)$(nvm_print_npm_version)"
           fi
@@ -6708,6 +6711,12 @@ nvm() {
         fi
         if ! nvm_die_on_prefix "${NVM_DELETE_PREFIX}" "${NVM_USE_CMD}" "${NVM_VERSION_DIR}"; then
           return 11
+        fi
+      fi
+      if [ $NVM_WRITE_TO_NVMRC -eq 1 ] && nvm_write_nvmrc "${NVM_VERSION}" --resolved; then
+        # .nvmrc can't store the categories that selected this version
+        if ! NVM_ONLY_SELECTED='' nvm_is_version_selected "${NVM_VERSION}" 2>/dev/null; then
+          nvm_err "Warning: ${NVM_VERSION} is not in the default version categories (${NVM_ONLY:-lts,non-lts,iojs}), so using .nvmrc needs \`--only=\`, or \`\$NVM_ONLY\`, to include it."
         fi
       fi
       if [ -n "${NVM_USE_OUTPUT-}" ] && [ "${NVM_SILENT:-0}" -ne 1 ]; then

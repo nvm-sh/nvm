@@ -1,0 +1,44 @@
+#!/bin/sh
+
+TMP_DIR=''
+
+cleanup() {
+  cd / || return 1
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+}
+
+die() { echo "$@"; exit 1; }
+
+trap 'cleanup' 0
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+[ -n "${TMP_DIR}" ] || die 'empty temporary directory'
+NVM_DIR="${TMP_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}" "${TMP_DIR}/project" || die 'could not create test directories'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+make_fake_node v20.0.0 || die 'could not make v20.0.0'
+make_fake_node v22.0.0 || die 'could not make v22.0.0'
+nvm alias v22.0.0 v20.0.0 >/dev/null || die 'could not create the version-named alias'
+[ "$(nvm_version v22.0.0)" = 'v20.0.0' ] || die "the version-named alias should resolve to v20.0.0; got >$(nvm_version v22.0.0)<"
+cd "${TMP_DIR}/project" || die 'could not enter the project directory'
+
+OUTPUT="$(nvm_write_nvmrc v22.0.0 --resolved)" || die '`nvm_write_nvmrc v22.0.0 --resolved` failed'
+[ "${OUTPUT}" = 'Wrote version number (v22.0.0) to .nvmrc' ] || die "unexpected output: >${OUTPUT}<"
+[ "$(cat .nvmrc)" = 'v22.0.0' ] || die "a resolved version should be written as given; got >$(cat .nvmrc)<"
+
+nvm_write_nvmrc system --resolved >/dev/null || die '`nvm_write_nvmrc system --resolved` failed'
+[ "$(cat .nvmrc)" = 'system' ] || die "system should be written as given; got >$(cat .nvmrc)<"
+
+for VERSION in 'N/A' '∞'; do
+  try_err nvm_write_nvmrc "${VERSION}" --resolved
+  [ "${CAPTURED_EXIT_CODE}" = 1 ] || die "\`nvm_write_nvmrc ${VERSION} --resolved\` should fail with 1; got ${CAPTURED_EXIT_CODE}"
+  [ "$(cat .nvmrc)" = 'system' ] || die "\`nvm_write_nvmrc ${VERSION} --resolved\` should not write .nvmrc; got >$(cat .nvmrc)<"
+done
