@@ -233,11 +233,23 @@ npm run markdown-link-check  # Validates markdown links (requires markdown-link-
 
 ### Test Writing Guidelines
 - Tests should work across all supported shells (sh, bash, dash, zsh, ksh)
+- A test that needs a specific shell re-executes itself in that shell, so it can run from any of them
+- Don't change existing tests; put new or changed behavior in new test files. Changing an existing test needs maintainer approval
+- Every function a change adds or modifies gets a unit test file in `test/fast/Unit tests/` whose name starts with the function's name
+- A regression test must pass with the fix and fail without it; check this against the pre-fix code, or a targeted mutation of the fix
+- Run the existing tests of every function and command the change touches
+- A failure-path test checks the diagnostic or exit code of the operation that should fail, so it can't pass for an unrelated reason
+- Set up each case's state explicitly, so cases don't depend on each other, and `die` when setup fails
+- Test the intended contract; don't pin incidental behavior, or behavior that may be a bug
+- `set -e` is ignored inside a function called from an `if`, `&&`, or `||` condition; test errexit behavior in a separate shell process
+- Capture stderr with `set +x` in effect, as `try_err` in `test/common.sh` does, so tracing doesn't leak into assertions
+- Pass `--no-use` with `set -- --no-use` before `\. ../../../nvm.sh`, not as an argument to `.`, which sh and dash don't support
+- Test files must be executable (`npm run test:check-exec`), and their names must be valid on Windows (no `:`, `*`, `?`, `"`, `<`, `>`, `|`, or `\`)
 - Define and use a `die()` function for test failures
-- Clean up after tests in cleanup functions
-- Mock external dependencies when needed
-- Place mocks in `test/mocks/` directory
-- Mock files should only be updated by the existing `update_test_mocks.sh` script, and any new mocks must be added to this script
+- Register cleanup with `trap cleanup 0`, so it also runs when `die` exits; don't call `exit` in it, so the test keeps its exit status
+- Mock external dependencies; don't depend on the host's node, network, or `~/.nvm`
+- Shared platform-command mocks (`uname`, `pkg_info`, and similar) live in `test/mocks/`; a mock only one test uses can be a function or an executable stub in that test's temporary directory
+- Captured remote data in `test/fast/Unit tests/mocks/` is only updated by `update_test_mocks.sh`; add new captures to that script
 
 ## Shell Environment Setup
 
@@ -277,6 +289,7 @@ ksh -c ". nvm.sh && nvm --version"
 ```
 
 ### Shell-Specific Considerations
+- **bash**: macOS `sh` is Bash 3.2 in POSIX mode: a prefix assignment on a function call (`FOO=x nvm_fn`) persists after the call, and `[a-z]` matches uppercase letters in UTF-8 locales, so use `[[:lower:]]`
 - **zsh**: Requires basically any non-default zsh option to be temporarily unset to restore POSIX compliance
 - **dash**: Limited feature set, avoid bash-specific syntax
 - **ksh**: Some features may not work, primarily for compatibility testing
@@ -374,11 +387,21 @@ shellcheck -s ksh nvm.sh     # Ksh compatibility
 - Prefix internal functions with `nvm_`
 - Use `nvm_echo` instead of `echo` for output
 - Use `nvm_err` for error messages
+- Reuse existing helpers instead of adding near-duplicates; don't add an abstraction for a single caller
+- When adding or removing a function in `nvm.sh`, update the `unset -f` list in `nvm unload`
 
 ### Compatibility
 - Test changes across all supported shells
 - Avoid bash-specific features in core functionality
 - Use `nvm_is_zsh` to check when zsh-specific behavior is needed
+- Apply a fix to every path with the same logic, such as both the fresh-install and already-installed paths of `nvm install`
+- Leave the caller's shell as it was: options, traps, working directory, and variables (use `local`)
+- Don't let a later success overwrite an earlier failure's exit code, and report work that was only partly done
+- Treat user-supplied values literally: quote them in `case` patterns, and use `grep -F`, unless pattern matching is intended
+- Account for differences between GNU, BSD, and busybox utilities (`sed -i`, `find`, `mktemp`, `xargs` quoting)
+- Only run a platform-specific probe on the platform it applies to
+- Keep `nvm --help`, bash completion, and the README in sync with command changes
+- Make diagnostics describe what actually happened
 - Mock external dependencies in tests
 
 ### Performance
@@ -386,6 +409,7 @@ shellcheck -s ksh nvm.sh     # Ksh compatibility
 - Use local variables to avoid scope pollution
 - Minimize subprocess calls where possible
 - Implement lazy loading for optional features
+- Measure shell startup and `nvm use` before and after a change meant to speed them up, and weigh the gain against the added complexity
 
 ### Debugging
 - Use `nvm debug` command for environment information
