@@ -1,0 +1,67 @@
+#!/bin/sh
+
+die () { printf '%s\n' "$*" >&2; exit 1; }
+
+TMP_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
+cleanup () {
+  case "${TMP_DIR-}" in
+    /*) rm -rf "${TMP_DIR}" || : ;;
+  esac
+}
+trap cleanup 0
+
+NVM_DIR="${TMP_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}" "${TMP_DIR}/bin" || die 'could not create test directories'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+\. ../../common.sh || die 'could not source common.sh'
+
+NPM_CALLS="${TMP_DIR}/npm-calls"
+export NPM_CALLS
+cat > "${TMP_DIR}/bin/npm" <<'NPM' || die 'could not write the npm stub'
+#!/bin/sh
+printf '%s\n' "$@" >> "${NPM_CALLS}"
+NPM
+chmod +x "${TMP_DIR}/bin/npm" || die 'could not make the npm stub executable'
+PATH="${TMP_DIR}/bin:${PATH}"
+export PATH
+
+check () {
+  rm -f "${NPM_CALLS}" || die 'could not clear the npm call log'
+  printf '# Default packages\r\n\r\n' > "${NVM_DIR}/default-packages" || die 'could not create default-packages'
+  printf '  %s \r\n' "$@" >> "${NVM_DIR}/default-packages" || die 'could not write default-packages'
+  printf '%s\n' install -g --quiet "$@" > "${TMP_DIR}/expected" || die 'could not write expected arguments'
+
+  OUTPUT="$(nvm_install_default_packages 2>&1)" || die "default package installation failed: ${OUTPUT}"
+  [ -f "${NPM_CALLS}" ] || die 'npm was not invoked'
+  command cmp -s "${TMP_DIR}/expected" "${NPM_CALLS}" || die "unexpected npm arguments: $(cat "${NPM_CALLS}")"
+}
+
+# Paired quotes and backslashes must not silently alter an argument.
+check rimraf 'file:/packages/"quoted"' 'file:/packages/back\slash' 'file:/packages/[abc]'
+# An apostrophe without a matching quote must not prevent npm from running.
+check "file:/packages/reader's-package"
+
+# If escaping fails after producing some output, never install a partial list.
+printf '%s\n' rimraf typescript > "${NVM_DIR}/default-packages" || die 'could not write default-packages'
+rm -f "${NPM_CALLS}" || die 'could not clear the npm call log'
+mkdir -p "${TMP_DIR}/sed-bin" || die 'could not create the sed stub directory'
+cat > "${TMP_DIR}/sed-bin/sed" <<'SED' || die 'could not write the sed stub'
+#!/bin/sh
+printf '%s\n' 'partial-package'
+printf '%s\n' 'mock sed failed' >&2
+exit 1
+SED
+chmod +x "${TMP_DIR}/sed-bin/sed" || die 'could not make the sed stub executable'
+# Add the stub directory to PATH only after the executable exists.
+PATH="${TMP_DIR}/sed-bin:${PATH}"
+try_err nvm_install_default_packages
+[ "${CAPTURED_EXIT_CODE}" = 3 ] || die "expected escaping failure status 3, got ${CAPTURED_EXIT_CODE}: ${CAPTURED_STDERR}"
+case "${CAPTURED_STDERR}" in
+  *'mock sed failed'*'Failed installing default packages.'*) ;;
+  *) die "unexpected escaping failure diagnostic: ${CAPTURED_STDERR}" ;;
+esac
+[ ! -e "${NPM_CALLS}" ] || die 'npm was invoked despite escaping failure'
