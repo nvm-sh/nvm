@@ -5139,14 +5139,21 @@ nvm_acquire_install_lock() {
   WAITED=0
   local ANNOUNCED
   ANNOUNCED=0
+  local STALE_REMOVAL_FAILED
+  STALE_REMOVAL_FAILED=0
   while ! command mkdir "${LOCK}" 2>/dev/null; do
     # Steal a lock left behind by a crashed install once it is old enough.
     if [ "${STALE}" != '0' ] && [ -n "$(command find "${LOCK}" -maxdepth 0 -type d -mmin "+${STALE}" 2>/dev/null)" ]; then
-      nvm_err "Removing stale install lock for ${VERSION} (older than ${STALE} minute(s))"
-      command rm -rf "${LOCK}" 2>/dev/null
-      continue
+      if command rm -rf "${LOCK}" 2>/dev/null; then
+        nvm_err "Removed stale install lock for ${VERSION} (older than ${STALE} minute(s))"
+        continue
+      fi
+      STALE_REMOVAL_FAILED=1
     fi
     if [ "${WAITED}" -ge "${TIMEOUT}" ]; then
+      if [ "${STALE_REMOVAL_FAILED}" -eq 1 ]; then
+        nvm_err "An attempt to remove a stale install lock for ${VERSION} failed: ${LOCK}"
+      fi
       nvm_err "Timed out after ${TIMEOUT}s waiting for another install of ${VERSION} to finish."
       nvm_err "If no other install is running, remove ${LOCK} and try again."
       return 1
