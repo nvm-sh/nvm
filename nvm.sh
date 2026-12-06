@@ -7693,6 +7693,10 @@ nvm_auto() {
             # zsh 5.1's `set -e` exits on a failing `cmd || :` in an `else`, but not on a failing condition
             if [ "${NVM_DEFAULT_NEEDS_LTS_STATUS}" = 1 ] && [ ! -f "$(nvm_lts_status_path)" ]; then
               nvm_err 'The default alias needs the LTS status of installed versions, which is not recorded yet; run `nvm ls-remote` to record it.'
+            elif [ "_${NVM_DEFAULT_TARGET#lts/}" != "_${NVM_DEFAULT_TARGET}" ]; then
+              # an `lts/` alias can only select an LTS release, and an alpha version is
+              # never LTS, so the exclusion scan has nothing to explain
+              :
             elif nvm_explain_excluded_version default; then
               :
             fi

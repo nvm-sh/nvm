@@ -1,0 +1,47 @@
+#!/bin/sh
+
+ORIG_NVM_DIR="${NVM_DIR}"
+TMP_DIR=''
+
+cleanup () {
+  unset -f nvm_explain_excluded_version
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+  NVM_DIR="${ORIG_NVM_DIR}"
+  export NVM_DIR
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+\. ../../common.sh
+
+TMP_DIR="$(mktemp -d)"
+NVM_DIR="${TMP_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}/alias" || die 'could not create alias dir'
+: > "${NVM_DIR}/.lts-status" || die 'could not create LTS status'
+
+make_fake_node 'v998.0.0' || die 'fake node could not be made'
+
+EXPLAIN_CALLS=0
+nvm_explain_excluded_version () {
+  EXPLAIN_CALLS=$((EXPLAIN_CALLS + 1))
+  return 1
+}
+
+nvm_make_alias default 'lts/*' || die 'could not alias default to lts/*'
+nvm deactivate >/dev/null 2>&1
+nvm_auto use || die 'nvm_auto use failed with an lts default'
+[ "${EXPLAIN_CALLS}" = 0 ] || die "nvm_auto use ran the exclusion scan ${EXPLAIN_CALLS} time(s) for an lts default"
+
+EXPLAIN_CALLS=0
+nvm_make_alias default 'v999.0.0-alpha.1' || die 'could not alias default to a prerelease'
+nvm deactivate >/dev/null 2>&1
+nvm_auto use || die 'nvm_auto use failed with a prerelease default'
+[ "${EXPLAIN_CALLS}" = 1 ] || die "nvm_auto use ran the exclusion scan ${EXPLAIN_CALLS} time(s) for a prerelease default, expected 1"
+
+cleanup
