@@ -23,6 +23,10 @@ nvm_is_version_installed() {
   return 0
 }
 
+nvm_validate_install() {
+  nvm_is_version_installed "$@"
+}
+
 ATTEMPTED_VERSIONS=""
 nvm() {
   if [ "$1" = "uninstall" ]; then

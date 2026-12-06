@@ -25,6 +25,10 @@ nvm_is_version_installed() {
   esac
 }
 
+nvm_validate_install() {
+  nvm_is_version_installed "$@"
+}
+
 UNINSTALLED_VERSIONS=""
 nvm() {
   if [ "$1" = "uninstall" ]; then
