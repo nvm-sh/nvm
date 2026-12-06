@@ -11,14 +11,16 @@ cleanup () {
   export NVM_DIR
 }
 
-die () { echo "$@" ; cleanup ; exit 1; }
+die () { echo "$@" ; exit 1; }
 
 : nvm.sh
 \. ../../../nvm.sh
 
 \. ../../common.sh
 
-TMP_DIR="$(mktemp -d)"
+trap 'cleanup' 0
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+[ -n "${TMP_DIR}" ] || die 'empty temporary directory'
 NVM_DIR="${TMP_DIR}/nvm"
 export NVM_DIR
 mkdir -p "${NVM_DIR}/alias" || die 'could not create alias dir'
@@ -26,7 +28,8 @@ unset NVM_ONLY
 
 for VERSION in v24.11.0 v26.12.1 v27.0.0-alpha.1.2.0 v27.0.0-alpha.1.10.2; do
   mkdir -p "${NVM_DIR}/versions/node/${VERSION}/bin" || die "fake node ${VERSION} could not be made"
-  make_echo "${NVM_DIR}/versions/node/${VERSION}/bin/node" "${VERSION}"
+  make_echo "${NVM_DIR}/versions/node/${VERSION}/bin/node" "${VERSION}" || die "fake node ${VERSION} could not be made"
+  [ "$("${NVM_DIR}/versions/node/${VERSION}/bin/node" -v)" = "${VERSION}" ] || die "fake node ${VERSION} did not report its version"
 done
 printf 'v26.12.1\t2026-10-21\tsrc\t-\t-\t-\t-\t-\t-\t-\t-\nv24.11.0\t2025-10-28\tsrc\t-\t-\t-\t-\t-\t-\tKrypton\t-\n' | nvm_record_lts_status || die 'could not record LTS status'
 
@@ -38,6 +41,77 @@ nvm alias default --only=alpha node >/dev/null 2>&1 || die 'nvm alias default --
 nvm use --silent default || die 'nvm use default should use the alpha that default selects'
 [ "_$(nvm current)" = '_v27.0.0-alpha.1.10.2' ] || die "nvm current should be the alpha; got >$(nvm current)<"
 nvm deactivate >/dev/null 2>&1
+
+# Saving the selected version must not reapply the categories outside the alias.
+(
+  cd "${TMP_DIR}" || exit 1
+  echo 'v26.12.1' > .nvmrc || exit 1
+  nvm use --silent --save default >/dev/null 2>&1 || exit 1
+  [ "_$(cat .nvmrc)" = '_v27.0.0-alpha.1.10.2' ] || exit 1
+  [ -z "${NVM_ONLY_SELECTED-}" ] || exit 1
+  [ "_$(nvm version node)" = '_v26.12.1' ] || exit 1
+
+  # A failed save is advisory, but must not describe an unwritten pin.
+  rm .nvmrc && mkdir .nvmrc || exit 1
+  try_err nvm use --save default
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'is not in the default version categories'*) exit 1 ;;
+    *'Unable to write version number (v27.0.0-alpha.1.10.2) to .nvmrc'*) ;;
+    *) exit 1 ;;
+  esac
+  [ -d .nvmrc ] && rmdir .nvmrc || exit 1
+  try_err nvm use --save default
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'is not in the default version categories'*) ;;
+    *) exit 1 ;;
+  esac
+  [ "_$(cat .nvmrc)" = '_v27.0.0-alpha.1.10.2' ] || exit 1
+
+  # A version-named alias must not change the value selected by `default`.
+  nvm alias v27.0.0-alpha.1.10.2 v27.0.0-alpha.1.2.0 >/dev/null 2>&1 || exit 1
+  [ "_$(nvm version --only=alpha v27.0.0-alpha.1.10.2)" = '_v27.0.0-alpha.1.2.0' ] || exit 1
+  nvm use --silent v26.12.1 || exit 1
+  echo 'v26.12.1' > .nvmrc || exit 1
+  nvm use --silent --save --only=alpha default >/dev/null 2>&1 || exit 1
+  [ "_$(nvm current)" = '_v27.0.0-alpha.1.10.2' ] || exit 1
+  [ "_$(cat .nvmrc)" = '_v27.0.0-alpha.1.10.2' ] || exit 1
+  nvm unalias v27.0.0-alpha.1.10.2 >/dev/null 2>&1 || exit 1
+
+  try_err nvm use --save v99.0.0
+  [ "${CAPTURED_EXIT_CODE}" = 3 ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'version "v99.0.0" is not yet installed.'*) ;;
+    *) exit 1 ;;
+  esac
+  [ "_$(cat .nvmrc)" = '_v27.0.0-alpha.1.10.2' ] || exit 1
+
+  # Allow the alpha explicitly so a second lookup would also resolve it.
+  # A failed activation must not write it even in that case.
+  echo 'v26.12.1' > .nvmrc || exit 1
+  rm "${NVM_DIR}/versions/node/v27.0.0-alpha.1.10.2/bin/node" || exit 1
+  [ "_$(nvm version --only=alpha default)" = '_v27.0.0-alpha.1.10.2' ] || exit 1
+  [ "_$(nvm version --only=alpha v27.0.0-alpha.1.10.2)" = '_v27.0.0-alpha.1.10.2' ] || exit 1
+  try_err nvm use --silent --save --only=alpha default
+  [ "${CAPTURED_EXIT_CODE}" = 1 ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'is not yet installed.'*) ;;
+    *) exit 1 ;;
+  esac
+  [ "_$(cat .nvmrc)" = '_v26.12.1' ] || exit 1
+  make_echo "${NVM_DIR}/versions/node/v27.0.0-alpha.1.10.2/bin/node" 'v27.0.0-alpha.1.10.2' || exit 1
+  [ "$("${NVM_DIR}/versions/node/v27.0.0-alpha.1.10.2/bin/node" -v)" = 'v27.0.0-alpha.1.10.2' ] || exit 1
+  export NPM_CONFIG_PREFIX="${TMP_DIR}/prefix"
+  try_err nvm use --silent --save --only=alpha default
+  unset NPM_CONFIG_PREFIX
+  [ "${CAPTURED_EXIT_CODE}" = 11 ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'nvm is not compatible with the "NPM_CONFIG_PREFIX" environment variable:'*) ;;
+    *) exit 1 ;;
+  esac
+  [ "_$(cat .nvmrc)" = '_v26.12.1' ] || exit 1
+) || die 'nvm use --save should persist the activated version, preserve defaults, and leave .nvmrc unchanged when activation fails'
 
 nvm_auto use || die 'nvm_auto use should use the alpha that default selects'
 [ "_$(nvm current)" = '_v27.0.0-alpha.1.10.2' ] || die "a new shell should start with the alpha; got >$(nvm current)<"
@@ -71,5 +145,3 @@ try_err nvm_auto use
 
 echo '--only=beta node' > "$(nvm_alias_path)/invalid"
 [ "_$(nvm version invalid 2>/dev/null)" = '_N/A' ] || die "an alias with an invalid --only should not resolve; got >$(nvm version invalid 2>/dev/null)<"
-
-cleanup

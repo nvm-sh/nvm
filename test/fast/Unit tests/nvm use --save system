@@ -1,0 +1,63 @@
+#!/bin/sh
+
+TMP_DIR=''
+cleanup() {
+  cd / || return 1
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+}
+
+die() { echo "$@"; exit 1; }
+
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+trap 'cleanup' 0
+NVM_DIR="${TMP_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}" "${TMP_DIR}/system" || die 'could not create test directories'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+unset NVM_ONLY NVM_ONLY_SELECTED PREFIX NPM_CONFIG_PREFIX npm_config_prefix
+make_fake_node v26.12.1 || die 'could not make managed node'
+make_echo "${TMP_DIR}/system/node" 'v20.0.0' || die 'could not make system node'
+make_echo "${TMP_DIR}/system/iojs" 'v3.3.1' || die 'could not make system io.js'
+make_echo "${TMP_DIR}/system/npm" '10.0.0' || die 'could not make system npm'
+[ "$("${TMP_DIR}/system/node" -v)" = 'v20.0.0' ] || die 'invalid system node fixture'
+[ "$("${TMP_DIR}/system/iojs" --version)" = 'v3.3.1' ] || die 'invalid system io.js fixture'
+[ "$("${TMP_DIR}/system/npm" --version)" = '10.0.0' ] || die 'invalid system npm fixture'
+PATH="${TMP_DIR}/system:${PATH}"
+export PATH
+cd "${TMP_DIR}" || die 'could not enter temporary directory'
+
+# Saving system Node must deactivate the managed version and stay silent.
+nvm use --silent v26.12.1 || die 'could not activate managed node'
+[ "$(nvm current)" = 'v26.12.1' ] || die 'expected managed node to be active'
+echo 'v26.12.1' > .nvmrc || die 'could not seed .nvmrc'
+OUTPUT="$(set +x; nvm use --silent --save system 2>&1 && [ "$(command -v node)" = "${TMP_DIR}/system/node" ])" || die 'could not activate system node'
+[ -z "${OUTPUT}" ] || die "silent system save produced output: ${OUTPUT}"
+[ "$(cat .nvmrc)" = 'system' ] || die 'system Node should be saved'
+
+# Force the separate system io.js branch regardless of host Node availability.
+nvm_has_system_node() { return 1; }
+nvm use --silent v26.12.1 || die 'could not activate managed node'
+echo 'v26.12.1' > .nvmrc || die 'could not seed .nvmrc'
+try nvm use --save system
+[ "${CAPTURED_EXIT_CODE}" = 0 ] || die 'could not activate system io.js'
+case "${CAPTURED_STDOUT}" in
+  *'Now using system version of io.js: v3.3.1'*) ;;
+  *) die "expected system io.js diagnostic: ${CAPTURED_STDOUT}" ;;
+esac
+[ "$(cat .nvmrc)" = 'system' ] || die 'system io.js should be saved'
+
+# No system runtime: failed activation must not overwrite the pin.
+nvm_has_system_iojs() { return 1; }
+echo 'v26.12.1' > .nvmrc || die 'could not seed .nvmrc'
+try_err nvm use --save system
+[ "${CAPTURED_EXIT_CODE}" = 127 ] || die 'expected system activation failure'
+[ "${CAPTURED_STDERR}" = 'System version of node not found.' ] || die "unexpected failure: ${CAPTURED_STDERR}"
+[ "$(cat .nvmrc)" = 'v26.12.1' ] || die 'failed system activation should preserve .nvmrc'
