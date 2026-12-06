@@ -1,0 +1,99 @@
+#!/bin/sh
+
+cleanup() {
+  [ -n "${NVM_DIR}" ] && [ -d "${NVM_DIR}" ] && rm -rf "${NVM_DIR}"
+  rm -f .nvmrc
+  if [ -f .nvmrc.orig ]; then mv .nvmrc.orig .nvmrc; fi
+}
+
+die() { echo "$@" ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+
+\. ../../common.sh
+
+unset npm_config_prefix NPM_CONFIG_PREFIX
+
+if [ -f .nvmrc ]; then mv .nvmrc .nvmrc.orig || die 'unable to back up .nvmrc'; fi
+
+NVM_DIR=''
+trap 'cleanup' 0
+NVM_DIR="$(mktemp -d)" || die 'unable to create temp NVM_DIR'
+[ -n "${NVM_DIR}" ] || die 'unable to create temp NVM_DIR'
+version='v20.0.0'
+
+# Stay offline: installing creates a fake node.
+nvm_remote_version() { nvm_echo "${version}"; }
+nvm_has_executable() { return 0; }
+nvm_binary_available() { return 0; }
+nvm_install_binary() { make_fake_node "${version}"; }
+nvm_install_npm_if_needed() { return 0; }
+nvm_install_default_packages() { :; }
+
+nvm install "${version}" > /dev/null 2>&1 || die "\`nvm install ${version}\` failed"
+
+# An installed version must still activate successfully before --save writes .nvmrc.
+nvm_echo 'v18.0.0' > .nvmrc || die 'could not seed .nvmrc'
+export NPM_CONFIG_PREFIX="${NVM_DIR}-prefix"
+try_err nvm install --save "${version}"
+unset NPM_CONFIG_PREFIX
+[ "${CAPTURED_EXIT_CODE}" = 11 ] || die "expected a prefix conflict to retain exit code 11 with --save, got ${CAPTURED_EXIT_CODE}: >${CAPTURED_STDERR}<"
+case "${CAPTURED_STDERR}" in
+  *'nvm is not compatible with the "NPM_CONFIG_PREFIX" environment variable:'*) ;;
+  *) die "expected the prefix conflict diagnostic, got >${CAPTURED_STDERR}<" ;;
+esac
+OUTPUT="$(cat .nvmrc)"
+[ "${OUTPUT}" = 'v18.0.0' ] || die "expected a failed activation to preserve .nvmrc, got >${OUTPUT}<"
+
+# A successful activation can still be followed by a failed npm upgrade.
+nvm_install_latest_npm() {
+  [ "$(nvm current)" = "${version}" ] || return 43
+  nvm_err 'mock npm upgrade failed'
+  return 42
+}
+try_err nvm install --latest-npm --save "${version}"
+[ "${CAPTURED_EXIT_CODE}" = 42 ] || die "expected the npm upgrade failure, got ${CAPTURED_EXIT_CODE}: >${CAPTURED_STDERR}<"
+case "${CAPTURED_STDERR}" in
+  *'mock npm upgrade failed'*) ;;
+  *) die "expected the npm upgrade diagnostic, got >${CAPTURED_STDERR}<" ;;
+esac
+[ "$(cat .nvmrc)" = 'v18.0.0' ] || die 'a failed npm upgrade should preserve .nvmrc'
+
+# An alias resolving to the installed version reaches reinstall-packages, which rejects it.
+nvm alias same "${version}" >/dev/null || die 'could not create the reinstall source alias'
+try_err nvm install --reinstall-packages-from=same --save "${version}"
+[ "${CAPTURED_EXIT_CODE}" = 2 ] || die "expected the package reinstall failure, got ${CAPTURED_EXIT_CODE}: >${CAPTURED_STDERR}<"
+case "${CAPTURED_STDERR}" in
+  *'Can not reinstall packages from the current version of node.'*) ;;
+  *) die "expected the package reinstall diagnostic, got >${CAPTURED_STDERR}<" ;;
+esac
+[ "$(cat .nvmrc)" = 'v18.0.0' ] || die 'a failed package reinstall should preserve .nvmrc'
+
+# Invalid default-packages must fail, but npm installation errors are advisory.
+nvm_install_default_packages() {
+  nvm_err 'mock default-packages failure'
+  return "${DEFAULT_PACKAGES_STATUS}"
+}
+for DEFAULT_PACKAGES_STATUS in 1 3; do
+  nvm_echo 'v18.0.0' > .nvmrc || die 'could not seed .nvmrc'
+  try_err nvm install --save "${version}"
+  case "${CAPTURED_STDERR}" in
+    *'mock default-packages failure'*) ;;
+    *) die "expected default-packages failure diagnostic, got >${CAPTURED_STDERR}<" ;;
+  esac
+  if [ "${DEFAULT_PACKAGES_STATUS}" = 1 ]; then
+    [ "${CAPTURED_EXIT_CODE}" = 1 ] || die 'invalid default-packages must fail'
+    [ "$(cat .nvmrc)" = 'v18.0.0' ] || die 'invalid default-packages must preserve .nvmrc'
+  else
+    [ "${CAPTURED_EXIT_CODE}" = 0 ] || die 'npm default-package failure must remain advisory'
+    [ "$(cat .nvmrc)" = "${version}" ] || die 'advisory failure must not prevent saving'
+  fi
+done
+nvm_install_default_packages() { :; }
+
+# Once the failures are removed, the installed version can be saved normally.
+nvm_echo 'v18.0.0' > .nvmrc || die 'could not seed .nvmrc'
+nvm install --save "${version}" > /dev/null 2>&1 || die "\`nvm install --save ${version}\` failed for an installed version"
+OUTPUT="$(cat .nvmrc)"
+[ "${OUTPUT}" = "${version}" ] || die "expected an installed version to be saved to .nvmrc, got >${OUTPUT}<"
