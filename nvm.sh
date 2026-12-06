@@ -2937,7 +2937,11 @@ nvm_prune() {
         print p[1], p[2], p[3], $i
       }
     }
-  }' | command sort -k1,1n -k2,2n -k3,3n | command awk -v minor="${NVM_KEEP_MINOR}" '{
+  }' | while IFS= read -r NVM_PRUNE_VERSION; do
+    if nvm_validate_install "${NVM_PRUNE_VERSION##* }" 2>/dev/null; then
+      nvm_echo "${NVM_PRUNE_VERSION}"
+    fi
+  done | command sort -k1,1n -k2,2n -k3,3n | command awk -v minor="${NVM_KEEP_MINOR}" '{
     key = ($4 ~ /^iojs-/ ? "iojs" : "node") " " $1
     if (minor == 1 || $1 == 0) key = key "." $2
     if (key == prev) print last
@@ -2993,7 +2997,7 @@ ${NVM_CANDIDATES}
 EOF
 
   if [ -z "${NVM_REMOVE}" ]; then
-    nvm_echo 'Nothing to prune: every installed version is the newest in its group, the current version, or aliased.'
+    nvm_echo 'Nothing to prune: no eligible older versions among complete installs.'
     return 0
   fi
 

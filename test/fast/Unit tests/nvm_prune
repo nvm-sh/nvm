@@ -284,7 +284,7 @@ Dry run: nothing will be removed.' ;;
     *) EXPECTED='Pruning old versions...' ;;
   esac
   EXPECTED="${EXPECTED}
-Nothing to prune: every installed version is the newest in its group, the current version, or aliased.
+Nothing to prune: no eligible older versions among complete installs.
 exit: 0"
   [ "_${OUTPUT}" = "_${EXPECTED}" ] || die "nothing to prune ${ARGS}: got >${OUTPUT}<, expected >${EXPECTED}<"
   assert_no_stderr "nothing to prune ${ARGS}"
