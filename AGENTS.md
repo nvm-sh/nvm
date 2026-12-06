@@ -233,11 +233,20 @@ npm run markdown-link-check  # Validates markdown links (requires markdown-link-
 
 ### Test Writing Guidelines
 - Tests should work across all supported shells (sh, bash, dash, zsh, ksh)
+- Use a portable entry point for shell-specific tests and re-execute the required shell when needed
+- Prefer new test files for independent coverage; extend existing tests only when justified, preserving meaningful coverage across contexts unless behavior intentionally changes
+- Run affected existing tests, cover relevant negative cases, and verify that regression tests pass with the intended behavior and fail when the targeted defect is present, using the pre-fix implementation or a targeted mutation as appropriate
+- Initialize case-specific state explicitly; avoid unintended test dependencies and fail early on required setup or fixture failures
+- Verify that failure-path tests reach the intended operation, observe the expected failure, and cannot pass for unrelated reasons
+- Test actual implementation against intended contracts; reuse fixtures and avoid locking in incidental behavior, duplicating logic, or adding unnecessary infrastructure
+- Follow test sourcing, naming, and executable mode conventions; ensure sourcing arguments work across shells and use Windows-compatible filenames
+- Avoid contexts that alter the behavior under test (e.g., conditional calls suppressing errexit); use a separate shell process when needed
+- Isolate captured diagnostics from shell tracing and debug output unless they are under test
 - Define and use a `die()` function for test failures
-- Clean up after tests in cleanup functions
-- Mock external dependencies when needed
-- Place mocks in `test/mocks/` directory
-- Mock files should only be updated by the existing `update_test_mocks.sh` script, and any new mocks must be added to this script
+- Use cleanup functions that run even on failure without masking test failures; bound tests that may hang
+- Mock external dependencies when needed, avoid host-dependent assumptions, and keep local and CI test behavior consistent
+- Keep shared platform-command mocks in `test/mocks/`; use test-local executable stubs for deterministic tests when appropriate
+- Update captured remote mock data and derived outputs in `test/fast/Unit tests/mocks/` only through `update_test_mocks.sh`; add new captures and derived outputs to the script
 
 ## Shell Environment Setup
 
@@ -277,6 +286,7 @@ ksh -c ". nvm.sh && nvm --version"
 ```
 
 ### Shell-Specific Considerations
+- **bash**: Account for Bash 3.2 in POSIX mode, particularly process substitution, function prefix assignments, and exit status handling
 - **zsh**: Requires basically any non-default zsh option to be temporarily unset to restore POSIX compliance
 - **dash**: Limited feature set, avoid bash-specific syntax
 - **ksh**: Some features may not work, primarily for compatibility testing
@@ -374,11 +384,17 @@ shellcheck -s ksh nvm.sh     # Ksh compatibility
 - Prefix internal functions with `nvm_`
 - Use `nvm_echo` instead of `echo` for output
 - Use `nvm_err` for error messages
+- Reuse existing helpers; unify shared policy and nontrivial logic; avoid unnecessary abstractions
+- Keep `nvm unload` in sync when adding or removing functions sourced by `nvm.sh`
 
 ### Compatibility
 - Test changes across all supported shells
 - Avoid bash-specific features in core functionality
 - Use `nvm_is_zsh` to check when zsh-specific behavior is needed
+- Cover affected paths within scope; preserve caller shell state and error semantics; handle partial effects and propagate relevant failures
+- Treat user-supplied values literally unless pattern matching is intended
+- Account for differences between external utility implementations and restrict platform-specific probes to applicable platforms
+- Keep related commands, help, and completion consistent; make diagnostics reflect actual operations and outcomes
 - Mock external dependencies in tests
 
 ### Performance
@@ -386,6 +402,7 @@ shellcheck -s ksh nvm.sh     # Ksh compatibility
 - Use local variables to avoid scope pollution
 - Minimize subprocess calls where possible
 - Implement lazy loading for optional features
+- Benchmark performance-sensitive changes, especially shell startup and `nvm use`, and weigh improvements against added complexity
 
 ### Debugging
 - Use `nvm debug` command for environment information
