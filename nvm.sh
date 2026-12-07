@@ -5141,14 +5141,34 @@ nvm_acquire_install_lock() {
   ANNOUNCED=0
   local STALE_REMOVAL_FAILED
   STALE_REMOVAL_FAILED=0
+  local CLAIM
+  CLAIM=''
   while ! command mkdir "${LOCK}" 2>/dev/null; do
     # Steal a lock left behind by a crashed install once it is old enough.
     if [ "${STALE}" != '0' ] && [ -n "$(command find "${LOCK}" -maxdepth 0 -type d -mmin "+${STALE}" 2>/dev/null)" ]; then
-      if command rm -rf "${LOCK}" 2>/dev/null; then
-        nvm_err "Removed stale install lock for ${VERSION} (older than ${STALE} minute(s))"
-        continue
+      # Renaming claims it, so concurrent installs can't both steal it; its age is
+      # checked again because another install may have replaced it since.
+      if CLAIM="$(command mktemp -d "${LOCK}.stale.XXXXXX" 2>/dev/null)" \
+        && command mv "${LOCK}" "${CLAIM}/lock" 2>/dev/null; then
+        if [ -n "$(command find "${CLAIM}/lock" -maxdepth 0 -type d -mmin "+${STALE}" 2>/dev/null)" ]; then
+          if command rm -rf "${CLAIM}" 2>/dev/null; then
+            nvm_err "Removed stale install lock for ${VERSION} (older than ${STALE} minute(s))"
+          else
+            nvm_err "Moved a stale install lock for ${VERSION} aside, but could not remove it: ${CLAIM}"
+          fi
+          continue
+        fi
+        command mv "${CLAIM}/lock" "${LOCK}" 2>/dev/null
+        command rmdir "${CLAIM}" 2>/dev/null
+      else
+        if [ -n "${CLAIM}" ]; then
+          command rmdir "${CLAIM}" 2>/dev/null
+        fi
+        if [ ! -e "${LOCK}" ]; then
+          continue
+        fi
+        STALE_REMOVAL_FAILED=1
       fi
-      STALE_REMOVAL_FAILED=1
     fi
     if [ "${WAITED}" -ge "${TIMEOUT}" ]; then
       if [ "${STALE_REMOVAL_FAILED}" -eq 1 ]; then

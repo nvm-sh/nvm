@@ -19,16 +19,12 @@ command mkdir -p "${LOCK}/removable" "${LOCK}/retained" "${WORK}/bin" || die 'co
 command touch -t 202001010000 "${LOCK}" || die 'could not age lock fixture'
 [ -n "$(command find "${LOCK}" -maxdepth 0 -type d -mmin +1)" ] || die 'lock fixture is not stale'
 
-# Model partial removal by deleting a child directory, refreshing the lock's
-# mtime, and failing. An unexpected second attempt can finish the removal.
+# Model partial removal of the claimed lock by deleting one child directory and failing.
 cat > "${WORK}/bin/rm" <<'MOCK' || die 'could not write rm fixture'
 #!/bin/sh
 printf '%s\n' "${2-}" >> "${NVM_DIR}/removal-attempted" || exit 2
-if [ -d "$2/removable" ]; then
-  command rmdir "$2/removable" || exit 2
-  exit 1
-fi
-command rmdir "$2/retained" "$2"
+command rmdir "$2/lock/removable"
+exit 1
 MOCK
 command chmod +x "${WORK}/bin/rm" || die 'could not make rm fixture executable'
 
@@ -36,22 +32,17 @@ command chmod +x "${WORK}/bin/rm" || die 'could not make rm fixture executable'
   PATH="${WORK}/bin:${PATH}"
   export PATH
   NVM_INSTALL_LOCK_STALE=1
-  NVM_INSTALL_LOCK_TIMEOUT=1
+  NVM_INSTALL_LOCK_TIMEOUT=0
   unset NVM_INSTALL_LOCK
 
   try_err nvm_acquire_install_lock "${VERSION}"
   ATTEMPTED="$(command cat "${NVM_DIR}/removal-attempted")" || die 'stale lock removal was not attempted'
-  [ "${ATTEMPTED}" = "${LOCK}" ] || die "expected exactly one removal attempt on ${LOCK}, got >${ATTEMPTED}<"
-  [ ! -e "${LOCK}/removable" ] && [ -d "${LOCK}/retained" ] || die 'expected partial removal'
-  [ -z "$(command find "${LOCK}" -maxdepth 0 -type d -mmin +1)" ] || die 'lock should no longer be stale'
-  [ "${CAPTURED_EXIT_CODE}" = 1 ] || die "expected timeout (1), got ${CAPTURED_EXIT_CODE}"
-  case "${CAPTURED_STDERR}" in
-    *"Timed out after 1s waiting for another install of ${VERSION} to finish."*) ;;
-    *) die "expected timeout diagnostic, got >${CAPTURED_STDERR}<" ;;
+  case "${ATTEMPTED}" in
+    "${LOCK}.stale."*) ;;
+    *) die "expected one removal attempt on the claimed lock, got >${ATTEMPTED}<" ;;
   esac
-  DIAGNOSTIC="An attempt to remove a stale install lock for ${VERSION} failed: ${LOCK}"
-  [ "$(printf '%s\n' "${CAPTURED_STDERR}" | command grep -Fxc "${DIAGNOSTIC}")" = 1 ] || die "expected one removal failure diagnostic, got >${CAPTURED_STDERR}<"
-  case "${CAPTURED_STDERR}" in
-    *"Removed stale install lock"*) die 'partial removal should not report success' ;;
-  esac
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || die "a stale lock that is out of the way should not block the install; got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDERR}<"
+  [ -d "${LOCK}" ] && [ ! -e "${LOCK}/retained" ] || die 'expected a fresh lock'
+  [ ! -e "${ATTEMPTED}/lock/removable" ] && [ -d "${ATTEMPTED}/lock/retained" ] || die 'expected partial removal of the claimed lock'
+  [ "${CAPTURED_STDERR}" = "Moved a stale install lock for ${VERSION} aside, but could not remove it: ${ATTEMPTED}" ] || die "expected only the leftover diagnostic, got >${CAPTURED_STDERR}<"
 )

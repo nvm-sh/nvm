@@ -1,0 +1,79 @@
+#!/bin/sh
+
+WORK="$(mktemp -d)" || exit 1
+trap 'command rm -rf "${WORK}"' 0
+
+die() { echo "$@" >&2; exit 1; }
+
+NVM_DIR="${WORK}/nvm"
+export NVM_DIR
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+VERSION='v20.0.0'
+LOCK="$(nvm_cache_dir)/locks/$(nvm_install_lock_name "${VERSION}")"
+command mkdir -p "${WORK}/bin" || die 'could not create the mock dir'
+
+stale_lock() {
+  command mkdir -p "${LOCK}" || die 'could not create lock fixture'
+  command touch -t 202001010000 "${LOCK}" || die 'could not age lock fixture'
+}
+
+leftovers() {
+  command find "$(dirname "${LOCK}")" -name '*.stale.*' -print
+}
+
+# Another install steals the stale lock and takes a fresh one between the age check and the claim.
+cat > "${WORK}/bin/mv" <<'MOCK' || die 'could not write mv fixture'
+#!/bin/sh
+if [ ! -f "${NVM_DIR}/replaced" ]; then
+  : > "${NVM_DIR}/replaced"
+  command rmdir "$1" && command mkdir "$1" && : > "$1/other-install" || exit 2
+fi
+exec /bin/mv "$@"
+MOCK
+command chmod +x "${WORK}/bin/mv" || die 'could not make mv fixture executable'
+
+stale_lock
+(
+  PATH="${WORK}/bin:${PATH}"
+  export PATH
+  NVM_INSTALL_LOCK_STALE=1
+  NVM_INSTALL_LOCK_TIMEOUT=0
+  unset NVM_INSTALL_LOCK
+
+  try_err nvm_acquire_install_lock "${VERSION}"
+  [ -f "${NVM_DIR}/replaced" ] || die 'the lock was never claimed'
+  [ "${CAPTURED_EXIT_CODE}" = 1 ] || die "a live lock should make this install time out, got ${CAPTURED_EXIT_CODE}"
+  [ -f "${LOCK}/other-install" ] || die "the other install's lock should be put back"
+  [ -z "$(leftovers)" ] || die "the claim should leave nothing behind, got >$(leftovers)<"
+  case "${CAPTURED_STDERR}" in
+    *'Removed stale install lock'* | *'An attempt to remove a stale install lock'*) die "a replaced lock is neither removed nor a removal failure; got >${CAPTURED_STDERR}<" ;;
+  esac
+) || exit 1
+
+# The stale lock is released between the age check and the claim.
+command rm -rf "${LOCK}" "${NVM_DIR}/replaced" || die 'could not reset the lock fixture'
+cat > "${WORK}/bin/mv" <<'MOCK' || die 'could not write mv fixture'
+#!/bin/sh
+command rmdir "$1" || exit 2
+exec /bin/mv "$@"
+MOCK
+
+stale_lock
+(
+  PATH="${WORK}/bin:${PATH}"
+  export PATH
+  NVM_INSTALL_LOCK_STALE=1
+  NVM_INSTALL_LOCK_TIMEOUT=0
+  unset NVM_INSTALL_LOCK
+
+  try_err nvm_acquire_install_lock "${VERSION}"
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || die "a released lock should be acquired, got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDERR}<"
+  [ -d "${LOCK}" ] || die "expected the lock to be acquired"
+  [ -z "${CAPTURED_STDERR}" ] || die "nothing was removed, so nothing should be reported; got >${CAPTURED_STDERR}<"
+  [ -z "$(leftovers)" ] || die "the claim should leave nothing behind, got >$(leftovers)<"
+)
