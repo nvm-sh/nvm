@@ -5,7 +5,7 @@ die () { echo "$@" ; exit 1; }
 . ../../nvm.sh
 
 VERSION='v0.11.0'
-VERSION_PATH="$(nvm_version_path "${VERSION}")"
+VERSION_PATH="$(nvm_version_path "${VERSION}")" || die 'unable to resolve version path'
 
 succeed() {
   nvm_echo "$@"
@@ -13,20 +13,21 @@ succeed() {
 }
 
 fail() {
-  succeed "$@"
+  # Reserve 11 for the deliberate hook failure, not a failed setup install.
+  succeed "$@" || return 1
   return 11
 }
 
 ! nvm_is_version_installed "${VERSION}" || nvm uninstall "${VERSION}" || die 'uninstall failed'
 
 # an existing but empty VERSION_PATH directory should not be enough to satisfy nvm_is_version_installed
-rm -rf "${VERSION_PATH}"
-mkdir -p "${VERSION_PATH}"
+rm -rf "${VERSION_PATH}" || die 'unable to remove version directory'
+mkdir -p "${VERSION_PATH}" || die 'unable to create empty version directory'
 nvm_is_version_installed "${VERSION}" && die 'nvm_is_version_installed check not strict enough'
-rmdir "${VERSION_PATH}"
+rmdir "${VERSION_PATH}" || die 'unable to remove empty version directory'
 
-OUTPUT="$(NVM_INSTALL_THIRD_PARTY_HOOK=succeed nvm install "${VERSION}")"
-USE_OUTPUT="$(nvm use "${VERSION}")"
+OUTPUT="$(NVM_INSTALL_THIRD_PARTY_HOOK=succeed nvm install "${VERSION}")" || die 'successful hook failed'
+USE_OUTPUT="$(nvm use "${VERSION}")" || die 'unable to use installed version'
 EXPECTED_OUTPUT="${VERSION} node std binary ${VERSION_PATH}
 Downloading and installing node ${VERSION}...
 ${USE_OUTPUT}"
@@ -35,11 +36,15 @@ ${USE_OUTPUT}"
 
 ! nvm_is_version_installed "${VERSION}" || nvm uninstall "${VERSION}" || die 'uninstall 2 failed'
 
-OUTPUT="$(NVM_INSTALL_THIRD_PARTY_HOOK=fail nvm install "${VERSION}" || echo 'failed')"
-USE_OUTPUT="$(nvm use "${VERSION}")"
+if OUTPUT="$(NVM_INSTALL_THIRD_PARTY_HOOK=fail nvm install "${VERSION}")"; then
+  die 'failing hook unexpectedly succeeded'
+else
+  EXIT_CODE=$?
+fi
+[ "${EXIT_CODE}" = 11 ] || die "expected hook exit 11, got ${EXIT_CODE}"
+USE_OUTPUT="$(nvm use "${VERSION}")" || die 'unable to use installed version'
 EXPECTED_OUTPUT="${VERSION} node std binary ${VERSION_PATH}
 Downloading and installing node ${VERSION}...
-${USE_OUTPUT}
-failed"
+${USE_OUTPUT}"
 
 [ "${OUTPUT}" = "${EXPECTED_OUTPUT}" ] || die "expected >${EXPECTED_OUTPUT}<; got >${OUTPUT}<"

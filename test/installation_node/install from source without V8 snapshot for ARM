@@ -2,12 +2,25 @@
 
 die () { echo "$@" ; exit 1; }
 
-\. ../../nvm.sh
+set -- --no-use
+\. ../../nvm.sh || die 'unable to source nvm.sh'
+set --
+
+# The installation suite and its teardown must use the same checkout.
+# Source builds change directories, so the install prefix must be absolute.
+case "${NVM_DIR}" in
+  /*) ;;
+  *) die 'NVM_DIR must be an absolute path (run via make)' ;;
+esac
+[ "${NVM_DIR}" -ef ../.. ] || die 'NVM_DIR must point to the test checkout (run via make)'
 
 NVM_TEST_VERSION=v0.10.7
+VERSION_PATH="$(nvm_version_path "${NVM_TEST_VERSION}")" || die 'unable to resolve version path'
 
 # Remove the stuff we're clobbering.
-[ -e ../../$NVM_TEST_VERSION ] && rm -R ../../$NVM_TEST_VERSION
+if [ -e "${VERSION_PATH}" ]; then
+  rm -R "${VERSION_PATH}" || die 'unable to remove previous installation'
+fi
 
 # Fake ARM arch
 nvm_get_arch() {
@@ -18,8 +31,12 @@ nvm_get_arch() {
 nvm install -s $NVM_TEST_VERSION || die "'nvm install -s $NVM_TEST_VERSION' failed"
 
 # Check Install
-[ -d ../../$NVM_TEST_VERSION ]
-node --version | grep $NVM_TEST_VERSION || "'node --version | grep $NVM_TEST_VERSION' failed"
+[ -d "${VERSION_PATH}" ] || die 'version directory missing'
+NODE_BINARY="$(command -v node)" || die 'installed node not found'
+[ "${NODE_BINARY}" -ef "${VERSION_PATH}/bin/node" ] || die 'active node does not match installed binary'
+ACTUAL="$(node --version)" || die 'installed node failed'
+[ "${ACTUAL}" = "${NVM_TEST_VERSION}" ] || die "unexpected node version: ${ACTUAL}"
 
 # Check V8 snapshot isn't compiled
-node -p "if(! process.config.variables.v8_use_snapshot) { console.log('no-snapshot'); }" | grep "no-snapshot" || "'node -p \"if(! process.config.variables.v8_use_snapshot) { console.log('no-snapshot'); }\" | grep \"no-snapshot\"' failed"
+ACTUAL="$(node -p 'process.config.variables.v8_use_snapshot === false')" || die 'unable to inspect V8 snapshot configuration'
+[ "${ACTUAL}" = 'true' ] || die 'V8 snapshot is not explicitly disabled'
