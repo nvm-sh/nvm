@@ -1,0 +1,244 @@
+#!/bin/sh
+
+TEST_ROOT=''
+cleanup() {
+  [ -z "${TEST_ROOT}" ] || rm -rf "${TEST_ROOT}"
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+unset NVM_MIN NVM_ONLY NVM_ONLY_SELECTED NVM_NO_SOURCE_FALLBACK NVM_INSTALL_THIRD_PARTY_HOOK
+unset NVM_SYMLINK_CURRENT PREFIX NPM_CONFIG_PREFIX npm_config_prefix npm_CONFIG_PREFIX
+TEST_ROOT="$(mktemp -d)" || die 'could not create temporary test directory'
+NVM_DIR="${TEST_ROOT}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+# Use real version selection, activation, npm prefix checks, and .nvmrc writes.
+# Mock remote listings and installation, and isolate the category-only case
+# from .nvmrc files outside its temporary project.
+nvm_ls_remote() {
+  [ "$1" = "${TEST_PATTERN}" ] || return 3
+  if [ "${TEST_FLAVOR}" = alpha ]; then
+    nvm_only_includes alpha || return 3
+  fi
+  nvm_echo "${TEST_TARGET}"
+}
+nvm_ls_remote_iojs() { nvm_echo 'N/A'; return 3; }
+nvm_binary_available() { return 0; }
+# Pass install's downloader check on hosts without curl or wget; nothing downloads.
+nvm_has_executable() { [ "$1" = curl ]; }
+nvm_download() { nvm_err 'unexpected download'; return 1; }
+
+make_runtime() {
+  local BIN_PATH
+  BIN_PATH="$(nvm_version_path "$1")/bin" || return $?
+  [ "${BIN_PATH}" != /bin ] && mkdir -p "${BIN_PATH}" || return 1
+  # Keep the exact prerelease suffix; make_fake_node truncates it.
+  make_echo "${BIN_PATH}/node" "${1#iojs-}" || return $?
+  if [ "$(nvm_get_os)" = win ] && [ ! -x "${BIN_PATH}/node.exe" ]; then
+    make_echo "${BIN_PATH}/node.exe" "${1#iojs-}" || return $?
+  fi
+  case "$1" in
+    iojs-*) make_echo "${BIN_PATH}/iojs" "${1#iojs-}" || return $? ;;
+  esac
+  rm -f "${BIN_PATH}/npm" || return $?
+  cat > "${BIN_PATH}/npm" <<'EOF_NPM' || return $?
+#!/bin/sh
+case "$1" in
+  --version) echo '10.0.0' ;;
+  install) printf '%s\n' "$0" >> "${NVM_DIR}/npm-install" ;;
+  *) exit 1 ;;
+esac
+EOF_NPM
+  chmod +x "${BIN_PATH}/npm" && nvm_validate_install "$1"
+}
+
+install_runtime() {
+  [ "$3" = "${TEST_TARGET}" ] || return 1
+  make_runtime "$3" && nvm_echo "$3" > "${NVM_DIR}/installed"
+}
+nvm_install_binary() { install_runtime "$@"; }
+nvm_install_source() { install_runtime "$@"; }
+
+# Each invocation owns its installations, working directory, aliases, pin, and PATH.
+check_install() (
+  TEST_FLAVOR="$1"
+  TEST_INITIAL_STATE="$2"
+  TEST_COLLISION="$3"
+  TEST_MODE="$4"
+  TEST_OUTCOME="$5"
+  TEST_CASE_NAME="${TEST_FLAVOR}-${TEST_INITIAL_STATE}-${TEST_COLLISION}-${TEST_MODE}-${TEST_OUTCOME}"
+  TEST_CASE_DIR="${TEST_ROOT}/${TEST_CASE_NAME}"
+  NVM_DIR="${TEST_CASE_DIR}/nvm"
+  HOME="${TEST_CASE_DIR}/home"
+  export NVM_DIR HOME
+  mkdir -p "${NVM_DIR}" "${HOME}" "${TEST_CASE_DIR}/project" || die 'could not create case directories'
+  cd "${TEST_CASE_DIR}/project" || die 'could not enter project'
+  : > package.json || die 'could not create package.json'
+  NVM_INSTALL_LOCK_TIMEOUT=1
+  NVM_INSTALL_LOCK_STALE=0
+  case "${TEST_FLAVOR}" in
+    stable) TEST_TARGET=v22.0.0; TEST_OTHER=v20.0.0; TEST_PATTERN=22 ;;
+    alpha) TEST_TARGET=v27.0.0-alpha.1.10.2; TEST_OTHER=v27.0.0-alpha.1.2.0; TEST_PATTERN=27 ;;
+    iojs) TEST_TARGET=iojs-v3.3.1; TEST_OTHER=iojs-v3.2.0; TEST_PATTERN=iojs-3 ;;
+  esac
+  TEST_INITIAL_PIN=v18.0.0
+  make_runtime "${TEST_OTHER}" || die "${TEST_CASE_NAME}: could not create alternate runtime"
+  if [ "${TEST_INITIAL_STATE}" != fresh ]; then
+    make_runtime "${TEST_TARGET}" || die "${TEST_CASE_NAME}: could not create target runtime"
+  fi
+  TEST_ACTIVE="${TEST_OTHER}"
+  if [ "${TEST_INITIAL_STATE}" = repair ]; then TEST_ACTIVE="${TEST_TARGET}"; fi
+  if [ "${TEST_FLAVOR}" = alpha ]; then
+    nvm use --only=alpha --silent "${TEST_ACTIVE}" || die "${TEST_CASE_NAME}: could not select initial alpha"
+  else
+    nvm use --silent "${TEST_ACTIVE}" || die "${TEST_CASE_NAME}: could not select initial runtime"
+  fi
+  [ "$(nvm current)" = "${TEST_ACTIVE}" ] || die "${TEST_CASE_NAME}: wrong initial runtime"
+  if [ "${TEST_COLLISION}" = collision ]; then
+    if [ "${TEST_FLAVOR}" = alpha ]; then
+      nvm alias --only=alpha "${TEST_TARGET}" "${TEST_OTHER}" > /dev/null || die 'could not create alpha alias'
+    else
+      nvm alias "${TEST_TARGET}" "${TEST_OTHER}" > /dev/null || die 'could not create alias'
+    fi
+    [ "$(nvm version "${TEST_TARGET}")" = "${TEST_OTHER}" ] || die "${TEST_CASE_NAME}: alias does not resolve to alternate runtime"
+  fi
+  if [ "${TEST_INITIAL_STATE}" = repair ]; then
+    TEST_TARGET_BIN="$(nvm_version_path "${TEST_TARGET}")/bin"
+    rm -f "${TEST_TARGET_BIN}/npm" && ln -s missing-npm "${TEST_TARGET_BIN}/npm" || die 'could not create dangling npm link'
+    ! nvm_validate_install "${TEST_TARGET}" 2>/dev/null || die 'repair fixture unexpectedly passed validation'
+  fi
+  case "${TEST_MODE}" in
+    rc) TEST_INITIAL_PIN="${TEST_PATTERN}"; set -- ;;
+    category)
+      TEST_PATTERN=''
+      set --
+      # The lookup walks all the way to /, which may contain a host .nvmrc.
+      nvm_find_nvmrc() { :; }
+    ;;
+    *) set -- "${TEST_PATTERN}" ;;
+  esac
+  if [ "${TEST_MODE}" != category ]; then
+    nvm_echo "${TEST_INITIAL_PIN}" > .nvmrc || die 'could not seed .nvmrc'
+  fi
+  nvm_echo example-package > "${NVM_DIR}/default-packages" || die 'could not write default-packages'
+  case "${TEST_CASE_NAME}" in alpha-*) set -- --only=alpha "$@" ;; esac
+  case "${TEST_MODE}" in offline) set -- --offline "$@" ;; esac
+  case "${TEST_CASE_NAME}" in stable-*-online-*) set -- --min=22 "$@" ;; esac
+  if [ "${TEST_OUTCOME}" != no-save ]; then set -- --save "$@"; fi
+  case "${TEST_OUTCOME}" in
+    prefix)
+      NPM_CONFIG_PREFIX="${TEST_CASE_DIR}/prefix"
+      export NPM_CONFIG_PREFIX
+      mkdir -p "${NPM_CONFIG_PREFIX}" || die 'could not create conflicting prefix'
+    ;;
+    npmrc | builtin-npmrc)
+      case "${TEST_OUTCOME}" in
+        builtin-npmrc) TEST_NPMRC="$(nvm_version_path "${TEST_TARGET}")/lib/node_modules/npm/npmrc"; TEST_NPMRC_KIND=builtin ;;
+        *) TEST_NPMRC="$(nvm_version_path "${TEST_TARGET}")/etc/npmrc"; TEST_NPMRC_KIND=global ;;
+      esac
+      mkdir -p "${TEST_NPMRC%/*}" || die 'could not create target npmrc directory'
+      nvm_echo 'prefix=garbage' > "${TEST_NPMRC}" || die 'could not write target npmrc'
+    ;;
+    blocked)
+      rm -f .nvmrc && mkdir .nvmrc || die 'could not block .nvmrc write'
+    ;;
+  esac
+
+  # Capture status and stderr without tracing, preserving activation in this shell.
+  set +x
+  set +e
+  nvm install -j 1 "$@" > "${TEST_CASE_DIR}/stdout" 2> "${TEST_CASE_DIR}/stderr"
+  STATUS=$?
+  set -e
+  case "${TEST_OUTCOME}" in
+    prefix)
+      [ "${STATUS}" = 11 ] || die "${TEST_CASE_NAME}: expected prefix error 11, got ${STATUS}: $(cat "${TEST_CASE_DIR}/stderr")"
+      case "$(cat "${TEST_CASE_DIR}/stderr")" in
+        *'nvm is not compatible with the "NPM_CONFIG_PREFIX" environment variable'*) ;;
+        *) die "${TEST_CASE_NAME}: missing prefix diagnostic" ;;
+      esac
+      [ "$(cat .nvmrc)" = "${TEST_INITIAL_PIN}" ] || die "${TEST_CASE_NAME}: changed pin after prefix rejection"
+      [ ! -e "${NVM_DIR}/npm-install" ] || die "${TEST_CASE_NAME}: installed default packages after prefix rejection"
+    ;;
+    npmrc | builtin-npmrc)
+      [ "${STATUS}" = 11 ] || die "${TEST_CASE_NAME}: expected npmrc error 11, got ${STATUS}"
+      STDERR="$(cat "${TEST_CASE_DIR}/stderr")"
+      case "${STDERR}" in
+        *"Your ${TEST_NPMRC_KIND} npmrc file ($(nvm_sanitize_path "${TEST_NPMRC}"))"*) ;;
+        *) die "${TEST_CASE_NAME}: missing target npmrc diagnostic: ${STDERR}" ;;
+      esac
+      if [ "${TEST_COLLISION}" = collision ] || [ "${TEST_FLAVOR}" = alpha ]; then
+        case "${STDERR}" in
+          *'Run `nvm use --delete-prefix'*) die "${TEST_CASE_NAME}: misleading prefix remediation: ${STDERR}" ;;
+          *'Edit that file to unset it.'*) ;;
+          *) die "${TEST_CASE_NAME}: missing manual remediation: ${STDERR}" ;;
+        esac
+      else
+        case "${STDERR}" in
+          *"Run \`nvm use --delete-prefix ${TEST_TARGET}\` to unset it."*) ;;
+          *) die "${TEST_CASE_NAME}: missing existing remediation: ${STDERR}" ;;
+        esac
+      fi
+      [ "$(cat .nvmrc)" = "${TEST_INITIAL_PIN}" ] || die "${TEST_CASE_NAME}: changed pin after npmrc rejection"
+      [ ! -e "${NVM_DIR}/npm-install" ] || die "${TEST_CASE_NAME}: installed default packages after npmrc rejection"
+    ;;
+    blocked)
+      [ "${STATUS}" = 3 ] || die "${TEST_CASE_NAME}: expected write error 3, got ${STATUS}"
+      case "$(cat "${TEST_CASE_DIR}/stderr")" in
+        *'Warning: Unable to write version number ('*) ;;
+        *) die "${TEST_CASE_NAME}: missing write diagnostic" ;;
+      esac
+      [ -d .nvmrc ] || die "${TEST_CASE_NAME}: replaced .nvmrc directory"
+    ;;
+    *) [ "${STATUS}" = 0 ] || die "${TEST_CASE_NAME}: install failed (${STATUS}): $(cat "${TEST_CASE_DIR}/stderr")" ;;
+  esac
+  nvm_validate_install "${TEST_TARGET}" || die "${TEST_CASE_NAME}: target is not installed"
+  if [ "${TEST_INITIAL_STATE}" = existing ]; then
+    [ ! -e "${NVM_DIR}/installed" ] || die "${TEST_CASE_NAME}: unexpectedly reinstalled target"
+  else
+    [ "$(cat "${NVM_DIR}/installed")" = "${TEST_TARGET}" ] || die "${TEST_CASE_NAME}: did not install target"
+  fi
+  case "${TEST_OUTCOME}" in prefix | npmrc | builtin-npmrc) return 0 ;; esac
+  [ "$(nvm current)" = "${TEST_TARGET}" ] || die "${TEST_CASE_NAME}: expected active ${TEST_TARGET}, got $(nvm current)"
+  [ "$(cat "${NVM_DIR}/npm-install")" = "$(nvm_version_path "${TEST_TARGET}")/bin/npm" ] || die "${TEST_CASE_NAME}: default packages were not installed with the target npm"
+  case "${TEST_OUTCOME}" in
+    no-save) [ "$(cat .nvmrc)" = "${TEST_INITIAL_PIN}" ] || die "${TEST_CASE_NAME}: unexpected save" ;;
+    blocked) ;;
+    *) [ "$(cat .nvmrc)" = "${TEST_TARGET}" ] || die "${TEST_CASE_NAME}: saved a different version" ;;
+  esac
+  # Public use must still respect version-named aliases.
+  if [ "${TEST_COLLISION}" = collision ]; then
+    if [ "${TEST_FLAVOR}" = alpha ]; then
+      nvm use --only=alpha --silent "${TEST_TARGET}" || die 'public alpha use failed'
+    else
+      nvm use --silent "${TEST_TARGET}" || die 'public use failed'
+    fi
+    [ "$(nvm current)" = "${TEST_OTHER}" ] || die "${TEST_CASE_NAME}: public alias precedence changed"
+  fi
+)
+
+set -e
+check_install stable existing collision online save
+check_install stable fresh collision online save
+check_install alpha existing collision online save
+check_install alpha fresh collision online save
+check_install alpha existing plain online save
+check_install alpha existing plain rc save
+check_install alpha existing plain category save
+check_install stable existing collision offline save
+check_install stable fresh collision online no-save
+check_install stable repair collision online save
+check_install stable existing collision online prefix
+check_install stable fresh collision online prefix
+check_install stable existing collision online npmrc
+check_install stable existing collision online builtin-npmrc
+check_install stable existing plain online npmrc
+check_install alpha existing plain online npmrc
+check_install stable existing collision online blocked
+check_install iojs existing collision offline save

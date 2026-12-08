@@ -1,0 +1,52 @@
+#!/bin/sh
+
+TMP_DIR=''
+cleanup() {
+  cd / || return 1
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+}
+die() { echo "$@" >&2; exit 1; }
+trap cleanup 0
+
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TMP_DIR}/nvm"
+HOME="${TMP_DIR}/home"
+export NVM_DIR HOME
+TEST_VERSION_DIR="${NVM_DIR}/versions/node/v22.0.0"
+mkdir -p "${TEST_VERSION_DIR}/etc" "${TEST_VERSION_DIR}/lib/node_modules/npm" "${HOME}" "${TMP_DIR}/project" || die 'could not create test directories'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+unset PREFIX NPM_CONFIG_PREFIX npm_config_prefix npm_CONFIG_PREFIX
+cd "${TMP_DIR}/project" || die 'could not enter project directory'
+: > package.json || die 'could not create package.json'
+TEST_COMMAND='nvm use --delete-prefix v22.0.0'
+nvm_npmrc_prefix_advice() {
+  [ "$#" = 2 ] && [ "$1" = "${TEST_COMMAND}" ] || die 'unexpected recovery arguments'
+  nvm_err "recovery target: $2"
+}
+
+# Each npmrc location must receive the same exact version, while the public
+# three-argument call must retain its empty recovery target.
+for TEST_NPMRC in "${TEST_VERSION_DIR}/lib/node_modules/npm/npmrc" "${TEST_VERSION_DIR}/etc/npmrc" "${HOME}/.npmrc" "${PWD}/.npmrc"; do
+  nvm_echo 'prefix=garbage' > "${TEST_NPMRC}" || die 'could not write npmrc'
+  try_err nvm_die_on_prefix 0 "${TEST_COMMAND}" "${TEST_VERSION_DIR}" v22.0.0
+  [ "${CAPTURED_EXIT_CODE}" = 10 ] || die "expected npmrc rejection for ${TEST_NPMRC}"
+  case "${CAPTURED_STDERR}" in
+    *"$(nvm_sanitize_path "${TEST_NPMRC}")"*'recovery target: v22.0.0') ;;
+    *) die "expected resolved recovery target for ${TEST_NPMRC}: ${CAPTURED_STDERR}" ;;
+  esac
+  try_err nvm_die_on_prefix 0 "${TEST_COMMAND}" "${TEST_VERSION_DIR}"
+  [ "${CAPTURED_EXIT_CODE}" = 10 ] || die "expected public npmrc rejection for ${TEST_NPMRC}"
+  case "${CAPTURED_STDERR}" in
+    *"$(nvm_sanitize_path "${TEST_NPMRC}")"*'recovery target: ') ;;
+    *) die "expected empty public recovery target for ${TEST_NPMRC}: ${CAPTURED_STDERR}" ;;
+  esac
+  rm "${TEST_NPMRC}" || die 'could not remove npmrc'
+done

@@ -1,0 +1,106 @@
+#!/bin/sh
+
+TMP_DIR=''
+cleanup() {
+  cd / || return 1
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+}
+die() { echo "$@" >&2; exit 1; }
+trap cleanup 0
+
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TMP_DIR}/nvm"
+HOME="${TMP_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}" "${HOME}" "${TMP_DIR}/project" || die 'could not create test directories'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_SYMLINK_CURRENT PREFIX NPM_CONFIG_PREFIX npm_config_prefix npm_CONFIG_PREFIX
+TEST_TARGET=v22.0.0
+make_fake_node "${TEST_TARGET}" || die 'could not make target runtime'
+TEST_VERSION_DIR="$(nvm_version_path "${TEST_TARGET}")" || die 'could not find target directory'
+make_echo "${TEST_VERSION_DIR}/bin/npm" 10.0.0 || die 'could not make npm fixture'
+cd "${TMP_DIR}/project" || die 'could not enter project directory'
+: > package.json || die 'could not create package.json'
+nvm_echo v18.0.0 > .nvmrc || die 'could not seed .nvmrc'
+
+# Install owns the later save, even when its caller requested --save.
+NVM_WRITE_TO_NVMRC=1
+nvm_use_resolved_version --install "${TEST_TARGET}" > "${TMP_DIR}/stdout" || die 'resolved activation failed'
+[ "$(nvm_ls_current)" = "${TEST_TARGET}" ] || die 'did not activate the selected version'
+[ "${NVM_BIN}" = "${TEST_VERSION_DIR}/bin" ] && [ "${NVM_INC}" = "${TEST_VERSION_DIR}/include/node" ] || die 'did not update the active environment'
+[ "$(cat .nvmrc)" = v18.0.0 ] || die 'install activation must not save prematurely'
+[ "${NVM_WRITE_TO_NVMRC}" = 1 ] || die 'changed the caller save flag'
+unset NVM_WRITE_TO_NVMRC
+
+# Public use retains save-before-success-message ordering.
+nvm_use_resolved_version "${TEST_TARGET}" '' 0 "${TEST_TARGET}" 1 > "${TMP_DIR}/stdout" || die 'use-save activation failed'
+EXPECTED_OUTPUT='Wrote version number (v22.0.0) to .nvmrc
+Now using node v22.0.0 (npm v10.0.0)'
+[ "$(cat "${TMP_DIR}/stdout")" = "${EXPECTED_OUTPUT}" ] || die "unexpected use-save output: $(cat "${TMP_DIR}/stdout")"
+[ "$(cat .nvmrc)" = "${TEST_TARGET}" ] || die 'did not save selected version'
+
+# Reject an install target removed after validation, before changing the active environment.
+REMOVED_BIN="$(nvm_version_path v99.0.0)/bin" || die 'could not find removable runtime directory'
+[ "${REMOVED_BIN}" != /bin ] && mkdir -p "${REMOVED_BIN}" || die 'could not create removable runtime directory'
+REMOVED_NODE="${REMOVED_BIN}/node"
+if [ "$(nvm_get_os)" = win ]; then
+  REMOVED_NODE="${REMOVED_NODE}.exe"
+fi
+make_echo "${REMOVED_NODE}" v99.0.0 || die 'could not make removable runtime'
+nvm_validate_install v99.0.0 || die 'could not validate removable runtime'
+rm "${REMOVED_NODE}" || die 'could not remove runtime executable'
+! nvm_is_version_installed v99.0.0 || die 'runtime was not removed'
+TEST_PATH="${PATH}"
+TEST_BIN="${NVM_BIN}"
+set +x
+STATUS=0
+nvm_use_resolved_version --install v99.0.0 > "${TMP_DIR}/stdout" 2> "${TMP_DIR}/stderr" || STATUS=$?
+[ "${STATUS}" = 3 ] || die "expected missing runtime error 3, got ${STATUS}"
+[ "$(cat "${TMP_DIR}/stderr")" = 'N/A: version "v99.0.0" is not yet installed.' ] || die 'missing runtime diagnostic'
+[ "${PATH}" = "${TEST_PATH}" ] && [ "${NVM_BIN}" = "${TEST_BIN}" ] || die 'changed active environment for missing version'
+[ "$(nvm_ls_current)" = "${TEST_TARGET}" ] || die 'changed current version for missing runtime'
+[ "$(cat .nvmrc)" = "${TEST_TARGET}" ] || die 'changed pin for missing version'
+
+# A public use-save must not write a pin if prefix validation rejects activation.
+nvm_echo v18.0.0 > .nvmrc || die 'could not reseed .nvmrc'
+export NPM_CONFIG_PREFIX="${TMP_DIR}/prefix"
+STATUS=0
+nvm_use_resolved_version "${TEST_TARGET}" '' 0 "${TEST_TARGET}" 1 > "${TMP_DIR}/stdout" 2> "${TMP_DIR}/stderr" || STATUS=$?
+unset NPM_CONFIG_PREFIX
+[ "${STATUS}" = 11 ] || die "expected prefix error 11, got ${STATUS}"
+case "$(cat "${TMP_DIR}/stderr")" in
+  *'nvm is not compatible with the "NPM_CONFIG_PREFIX" environment variable:'*) ;;
+  *) die 'missing prefix diagnostic' ;;
+esac
+[ "$(cat .nvmrc)" = v18.0.0 ] || die 'failed activation must not save the selected version'
+
+# Public use treats a failed write as advisory, unlike install.
+rm .nvmrc && mkdir .nvmrc || die 'could not block .nvmrc write'
+STATUS=0
+nvm_use_resolved_version "${TEST_TARGET}" '' 0 "${TEST_TARGET}" 1 > "${TMP_DIR}/stdout" 2> "${TMP_DIR}/stderr" || STATUS=$?
+[ "${STATUS}" = 0 ] || die 'a rejected save must not fail successful activation'
+[ "$(nvm_ls_current)" = "${TEST_TARGET}" ] && [ -d .nvmrc ] || die 'unexpected state after failed write'
+case "$(cat "${TMP_DIR}/stderr")" in
+  *'Warning: Unable to write version number (v22.0.0) to .nvmrc'*) ;;
+  *) die 'missing write diagnostic' ;;
+esac
+
+# Only install activation names its target to the npmrc check.
+rm -rf .nvmrc || die 'could not unblock .nvmrc'
+nvm_die_on_prefix() { nvm_echo "${4-}" > "${TMP_DIR}/prefix-version"; return 10; }
+STATUS=0
+nvm_use_resolved_version --install "${TEST_TARGET}" > /dev/null 2>&1 || STATUS=$?
+[ "${STATUS}" = 11 ] || die "expected install prefix error 11, got ${STATUS}"
+[ "$(cat "${TMP_DIR}/prefix-version")" = "${TEST_TARGET}" ] || die 'install activation did not pass its target to the npmrc check'
+STATUS=0
+nvm_use_resolved_version "${TEST_TARGET}" '' 0 "${TEST_TARGET}" 0 > /dev/null 2>&1 || STATUS=$?
+[ "${STATUS}" = 11 ] || die "expected use prefix error 11, got ${STATUS}"
+[ -z "$(cat "${TMP_DIR}/prefix-version")" ] || die 'public use passed a target to the npmrc check'

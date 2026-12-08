@@ -1,0 +1,47 @@
+#!/bin/sh
+
+die() { echo "$@" >&2; exit 1; }
+TMP_DIR=''
+cleanup() {
+  unset -f nvm_version
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+}
+trap cleanup 0
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+TEST_TARGET=v22.0.0
+TEST_COMMAND='nvm use --delete-prefix v22.0.0'
+TEST_RESOLUTION="${TEST_TARGET}"
+NVM_ONLY_SELECTED=alpha
+nvm_version() {
+  if [ "$#" != 1 ] || [ "$1" != "${TEST_TARGET}" ] || [ -n "${NVM_ONLY_SELECTED-}" ]; then
+    nvm_echo 'unexpected selector'
+    return 1
+  fi
+  nvm_echo "${TEST_RESOLUTION}"
+}
+
+set +x
+STATUS=0
+nvm_npmrc_prefix_advice "${TEST_COMMAND}" "${TEST_TARGET}" 2> "${TMP_DIR}/stderr" || STATUS=$?
+[ "${STATUS}" = 0 ] && [ "$(cat "${TMP_DIR}/stderr")" = 'Run `nvm use --delete-prefix v22.0.0` to unset it.' ] || die 'same version should retain the recovery command'
+[ "${NVM_ONLY_SELECTED}" = alpha ] || die 'recovery advice changed the selected categories'
+
+TEST_RESOLUTION=v20.0.0
+try_err nvm_npmrc_prefix_advice "${TEST_COMMAND}" "${TEST_TARGET}"
+[ "${CAPTURED_EXIT_CODE}" = 0 ] && [ "${CAPTURED_STDERR}" = 'Edit that file to unset it.' ] || die 'a different resolved version must not be recommended'
+
+TEST_RESOLUTION=N/A
+try_err nvm_npmrc_prefix_advice "${TEST_COMMAND}" "${TEST_TARGET}"
+[ "${CAPTURED_EXIT_CODE}" = 0 ] && [ "${CAPTURED_STDERR}" = 'Edit that file to unset it.' ] || die 'an unavailable version must not be recommended'
+
+try_err nvm_npmrc_prefix_advice "${TEST_COMMAND}"
+[ "${CAPTURED_EXIT_CODE}" = 0 ] && [ "${CAPTURED_STDERR}" = 'Run `nvm use --delete-prefix v22.0.0` to unset it.' ] || die 'public use advice must remain unchanged'

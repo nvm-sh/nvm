@@ -4720,11 +4720,99 @@ nvm_install_source() {
   fi
 }
 
+nvm_use_resolved_version() {
+  local NVM_USE_INSTALL
+  NVM_USE_INSTALL=0
+  if [ "${1-}" = '--install' ]; then
+    NVM_USE_INSTALL=1
+    shift
+  fi
+  local NVM_VERSION
+  NVM_VERSION="${1-}"
+  local NVM_SILENT
+  NVM_SILENT="${2-}"
+  local NVM_DELETE_PREFIX
+  NVM_DELETE_PREFIX="${3:-0}"
+  local NVM_PROVIDED_VERSION
+  NVM_PROVIDED_VERSION="${4-${NVM_VERSION}}"
+  local NVM_WRITE_TO_NVMRC
+  NVM_WRITE_TO_NVMRC="${5:-0}"
+
+  local NVM_USE_INSTALL_VERSION
+  NVM_USE_INSTALL_VERSION=''
+  if [ "${NVM_USE_INSTALL}" = 1 ]; then
+    NVM_USE_INSTALL_VERSION="${NVM_VERSION}"
+    # recheck the install target without resolving it as an alias again
+    if ! nvm_is_version_installed "${NVM_VERSION}"; then
+      nvm_err "N/A: version \"${NVM_VERSION}\" is not yet installed."
+      return 3
+    fi
+  fi
+
+  local NVM_VERSION_DIR
+  NVM_VERSION_DIR="$(nvm_version_path "${NVM_VERSION}")"
+
+  # Change current version
+  PATH="$(nvm_change_path "${PATH}" "/bin" "${NVM_VERSION_DIR}")"
+  if nvm_has manpath; then
+    MANPATH="$(nvm_change_path "${MANPATH-}" "/share/man" "${NVM_VERSION_DIR}")"
+    # `man` consults its configured default path only where the list has an
+    # empty entry; a trailing one keeps nvm's directory ahead of it
+    case "${MANPATH}" in
+      :* | *::* | *:) ;;
+      *) MANPATH="${MANPATH}:" ;;
+    esac
+    export MANPATH
+  fi
+  export PATH
+  nvm_hash_reset
+  export NVM_BIN="${NVM_VERSION_DIR}/bin"
+  export NVM_INC="${NVM_VERSION_DIR}/include/node"
+  if [ "${NVM_SYMLINK_CURRENT-}" = true ]; then
+    command rm -f "${NVM_DIR}/current" && ln -s "${NVM_VERSION_DIR}" "${NVM_DIR}/current"
+  fi
+  local NVM_USE_OUTPUT
+  NVM_USE_OUTPUT=''
+  if [ "${NVM_SILENT:-0}" -ne 1 ]; then
+    if nvm_is_iojs_version "${NVM_VERSION}"; then
+      NVM_USE_OUTPUT="Now using io.js $(nvm_strip_iojs_prefix "${NVM_VERSION}")$(nvm_print_npm_version)"
+    else
+      NVM_USE_OUTPUT="Now using node ${NVM_VERSION}$(nvm_print_npm_version)"
+    fi
+  fi
+  if [ "_${NVM_VERSION}" != "_system" ]; then
+    local NVM_USE_CMD
+    NVM_USE_CMD="nvm use --delete-prefix"
+    if [ -n "${NVM_PROVIDED_VERSION}" ]; then
+      NVM_USE_CMD="${NVM_USE_CMD} ${NVM_VERSION}"
+    fi
+    if [ "${NVM_SILENT:-0}" -eq 1 ]; then
+      NVM_USE_CMD="${NVM_USE_CMD} --silent"
+    fi
+    if ! nvm_die_on_prefix "${NVM_DELETE_PREFIX}" "${NVM_USE_CMD}" "${NVM_VERSION_DIR}" "${NVM_USE_INSTALL_VERSION}"; then
+      return 11
+    fi
+  fi
+  if [ "${NVM_WRITE_TO_NVMRC}" = 1 ] && nvm_write_nvmrc "${NVM_VERSION}" --resolved; then
+    # .nvmrc can't store the categories that selected this version
+    if ! NVM_ONLY_SELECTED='' nvm_is_version_selected "${NVM_VERSION}" 2>/dev/null; then
+      nvm_err "Warning: ${NVM_VERSION} is not in the default version categories (${NVM_ONLY:-lts,non-lts,iojs}), so using .nvmrc needs \`--only=\`, or \`\$NVM_ONLY\`, to include it."
+    fi
+  fi
+  if [ -n "${NVM_USE_OUTPUT-}" ] && [ "${NVM_SILENT:-0}" -ne 1 ]; then
+    nvm_echo "${NVM_USE_OUTPUT}"
+  fi
+}
+
 nvm_use_if_needed() {
   if [ "_${1-}" = "_$(nvm_ls_current)" ]; then
     return
   fi
-  nvm use "$@"
+  if [ "${2-}" = '--resolved' ]; then
+    nvm_use_resolved_version --install "${1-}"
+  else
+    nvm use "$@"
+  fi
 }
 
 nvm_install_npm_if_needed() {
@@ -4809,6 +4897,14 @@ nvm_npmrc_bad_news_bears() {
   return 1
 }
 
+nvm_npmrc_prefix_advice() {
+  if [ -n "${2-}" ] && [ "$(NVM_ONLY_SELECTED='' nvm_version "${2}" 2>/dev/null)" != "${2}" ]; then
+    nvm_err 'Edit that file to unset it.'
+  else
+    nvm_err "Run \`${1}\` to unset it."
+  fi
+}
+
 nvm_die_on_prefix() {
   local NVM_DELETE_PREFIX
   NVM_DELETE_PREFIX="${1-}"
@@ -4891,7 +4987,7 @@ nvm_die_on_prefix() {
     else
       nvm_err "Your builtin npmrc file ($(nvm_sanitize_path "${NVM_NPM_BUILTIN_NPMRC}"))"
       nvm_err 'has a `globalconfig` and/or a `prefix` setting, which are incompatible with nvm.'
-      nvm_err "Run \`${NVM_COMMAND}\` to unset it."
+      nvm_npmrc_prefix_advice "${NVM_COMMAND}" "${4-}"
       return 10
     fi
   fi
@@ -4905,7 +5001,7 @@ nvm_die_on_prefix() {
     else
       nvm_err "Your global npmrc file ($(nvm_sanitize_path "${NVM_NPM_GLOBAL_NPMRC}"))"
       nvm_err 'has a `globalconfig` and/or a `prefix` setting, which are incompatible with nvm.'
-      nvm_err "Run \`${NVM_COMMAND}\` to unset it."
+      nvm_npmrc_prefix_advice "${NVM_COMMAND}" "${4-}"
       return 10
     fi
   fi
@@ -4919,7 +5015,7 @@ nvm_die_on_prefix() {
     else
       nvm_err "Your user’s .npmrc file ($(nvm_sanitize_path "${NVM_NPM_USER_NPMRC}"))"
       nvm_err 'has a `globalconfig` and/or a `prefix` setting, which are incompatible with nvm.'
-      nvm_err "Run \`${NVM_COMMAND}\` to unset it."
+      nvm_npmrc_prefix_advice "${NVM_COMMAND}" "${4-}"
       return 10
     fi
   fi
@@ -4934,7 +5030,7 @@ nvm_die_on_prefix() {
     else
       nvm_err "Your project npmrc file ($(nvm_sanitize_path "${NVM_NPM_PROJECT_NPMRC}"))"
       nvm_err 'has a `globalconfig` and/or a `prefix` setting, which are incompatible with nvm.'
-      nvm_err "Run \`${NVM_COMMAND}\` to unset it."
+      nvm_npmrc_prefix_advice "${NVM_COMMAND}" "${4-}"
       return 10
     fi
   fi
@@ -6159,7 +6255,7 @@ nvm() {
 
       if nvm_is_version_installed "${NVM_VERSION}" && nvm_validate_install "${NVM_VERSION}"; then
         nvm_err "${NVM_VERSION} is already installed."
-        nvm use "${NVM_VERSION}"
+        nvm_use_resolved_version --install "${NVM_VERSION}"
         NVM_EXIT_CODE=$?
         if [ $NVM_EXIT_CODE -eq 0 ]; then
           if [ "${NVM_UPGRADE_NPM}" = 1 ]; then
@@ -6188,7 +6284,7 @@ nvm() {
         fi
 
         if [ $NVM_EXIT_CODE -eq 0 ] && [ $NVM_WRITE_TO_NVMRC -eq 1 ]; then
-          nvm_write_nvmrc "${NVM_VERSION}"
+          nvm_write_nvmrc "${NVM_VERSION}" --resolved
           NVM_EXIT_CODE=$?
         fi
 
@@ -6289,7 +6385,7 @@ nvm() {
       fi
 
       if [ $NVM_EXIT_CODE -eq 0 ]; then
-        if nvm_use_if_needed "${NVM_VERSION}" && nvm_install_npm_if_needed "${NVM_VERSION}"; then
+        if nvm_use_if_needed "${NVM_VERSION}" --resolved && nvm_install_npm_if_needed "${NVM_VERSION}"; then
           if [ -n "${NVM_LTS_TARGET-}" ]; then
             nvm_ensure_default_set "lts/${NVM_LTS_TARGET}"
           else
@@ -6317,7 +6413,7 @@ nvm() {
       fi
 
       if [ $NVM_EXIT_CODE -eq 0 ] && [ $NVM_WRITE_TO_NVMRC -eq 1 ]; then
-        nvm_write_nvmrc "${NVM_VERSION}"
+        nvm_write_nvmrc "${NVM_VERSION}" --resolved
         NVM_EXIT_CODE=$?
       fi
 
@@ -6669,59 +6765,7 @@ nvm() {
         nvm_ensure_version_installed "${NVM_VERSION}" "${NVM_IS_VERSION_FROM_NVMRC}" || return $?
       fi
 
-      local NVM_VERSION_DIR
-      NVM_VERSION_DIR="$(nvm_version_path "${NVM_VERSION}")"
-
-      # Change current version
-      PATH="$(nvm_change_path "${PATH}" "/bin" "${NVM_VERSION_DIR}")"
-      if nvm_has manpath; then
-        MANPATH="$(nvm_change_path "${MANPATH-}" "/share/man" "${NVM_VERSION_DIR}")"
-        # `man` consults its configured default path only where the list has an
-        # empty entry; a trailing one keeps nvm's directory ahead of it
-        case "${MANPATH}" in
-          :* | *::* | *:) ;;
-          *) MANPATH="${MANPATH}:" ;;
-        esac
-        export MANPATH
-      fi
-      export PATH
-      nvm_hash_reset
-      export NVM_BIN="${NVM_VERSION_DIR}/bin"
-      export NVM_INC="${NVM_VERSION_DIR}/include/node"
-      if [ "${NVM_SYMLINK_CURRENT-}" = true ]; then
-        command rm -f "${NVM_DIR}/current" && ln -s "${NVM_VERSION_DIR}" "${NVM_DIR}/current"
-      fi
-      local NVM_USE_OUTPUT
-      NVM_USE_OUTPUT=''
-      if [ "${NVM_SILENT:-0}" -ne 1 ]; then
-        if nvm_is_iojs_version "${NVM_VERSION}"; then
-          NVM_USE_OUTPUT="Now using io.js $(nvm_strip_iojs_prefix "${NVM_VERSION}")$(nvm_print_npm_version)"
-        else
-          NVM_USE_OUTPUT="Now using node ${NVM_VERSION}$(nvm_print_npm_version)"
-        fi
-      fi
-      if [ "_${NVM_VERSION}" != "_system" ]; then
-        local NVM_USE_CMD
-        NVM_USE_CMD="nvm use --delete-prefix"
-        if [ -n "${NVM_PROVIDED_VERSION}" ]; then
-          NVM_USE_CMD="${NVM_USE_CMD} ${NVM_VERSION}"
-        fi
-        if [ "${NVM_SILENT:-0}" -eq 1 ]; then
-          NVM_USE_CMD="${NVM_USE_CMD} --silent"
-        fi
-        if ! nvm_die_on_prefix "${NVM_DELETE_PREFIX}" "${NVM_USE_CMD}" "${NVM_VERSION_DIR}"; then
-          return 11
-        fi
-      fi
-      if [ $NVM_WRITE_TO_NVMRC -eq 1 ] && nvm_write_nvmrc "${NVM_VERSION}" --resolved; then
-        # .nvmrc can't store the categories that selected this version
-        if ! NVM_ONLY_SELECTED='' nvm_is_version_selected "${NVM_VERSION}" 2>/dev/null; then
-          nvm_err "Warning: ${NVM_VERSION} is not in the default version categories (${NVM_ONLY:-lts,non-lts,iojs}), so using .nvmrc needs \`--only=\`, or \`\$NVM_ONLY\`, to include it."
-        fi
-      fi
-      if [ -n "${NVM_USE_OUTPUT-}" ] && [ "${NVM_SILENT:-0}" -ne 1 ]; then
-        nvm_echo "${NVM_USE_OUTPUT}"
-      fi
+      nvm_use_resolved_version "${NVM_VERSION}" "${NVM_SILENT}" "${NVM_DELETE_PREFIX}" "${NVM_PROVIDED_VERSION}" "${NVM_WRITE_TO_NVMRC}"
     ;;
     "run")
       local NVM_provided_version
@@ -7523,7 +7567,7 @@ nvm() {
         nvm_needs_lts_status nvm_filter_installed_versions nvm_is_version_selected \
         nvm_install_binary nvm_install_source nvm_clang_version \
         nvm_get_mirror nvm_get_download_slug nvm_download_artifact nvm_is_cached_artifact \
-        nvm_install_npm_if_needed nvm_use_if_needed nvm_check_file_permissions \
+        nvm_install_npm_if_needed nvm_use_if_needed nvm_use_resolved_version nvm_check_file_permissions \
         nvm_print_versions nvm_validate_min_version nvm_is_below_min_version nvm_filter_min_versions nvm_compute_checksum \
         nvm_get_checksum_binary \
         nvm_get_checksum_alg nvm_get_checksum nvm_compare_checksum \
@@ -7545,7 +7589,7 @@ nvm() {
         nvm_curl_use_compression nvm_curl_version \
         nvm_auto nvm_supports_xz \
         nvm_echo nvm_err nvm_grep nvm_cd nvm_cd_root nvm_npm \
-        nvm_die_on_prefix nvm_get_make_jobs nvm_get_minor_version \
+        nvm_die_on_prefix nvm_npmrc_prefix_advice nvm_get_make_jobs nvm_get_minor_version \
         nvm_has_solaris_binary nvm_is_merged_node_version \
         nvm_is_natural_num nvm_is_installed_exact_version nvm_is_missing_exact_version nvm_is_version_installed nvm_validate_install \
         nvm_install_lock_name nvm_acquire_install_lock nvm_release_install_lock \

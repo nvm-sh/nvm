@@ -1,0 +1,34 @@
+#!/bin/sh
+
+die() { echo "$@" >&2; exit 1; }
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+cleanup() { unset -f nvm_ls_current nvm_use_resolved_version nvm; }
+trap cleanup 0
+
+TEST_TARGET=v22.0.0
+TEST_CURRENT="${TEST_TARGET}"
+TEST_STATUS=0
+nvm_ls_current() { nvm_echo "${TEST_CURRENT}"; }
+nvm() { die 'resolved activation must not call public nvm use'; }
+nvm_use_resolved_version() {
+  [ "$#" = 2 ] && [ "$1" = --install ] && [ "$2" = "${TEST_TARGET}" ] || die 'unexpected resolved activation arguments'
+  nvm_echo 'resolved activation'
+  return "${TEST_STATUS}"
+}
+
+try nvm_use_if_needed "${TEST_TARGET}" --resolved
+[ "${CAPTURED_EXIT_CODE}" = 0 ] && [ -z "${CAPTURED_STDOUT}" ] || die 'already-active version should not be activated again'
+
+TEST_CURRENT=v20.0.0
+try nvm_use_if_needed "${TEST_TARGET}" --resolved
+[ "${CAPTURED_EXIT_CODE}" = 0 ] && [ "${CAPTURED_STDOUT}" = 'resolved activation' ] || die 'expected resolved activation'
+
+TEST_STATUS=11
+try nvm_use_if_needed "${TEST_TARGET}" --resolved
+[ "${CAPTURED_EXIT_CODE}" = 11 ] && [ "${CAPTURED_STDOUT}" = 'resolved activation' ] || die 'expected the resolved activation failure to propagate'
