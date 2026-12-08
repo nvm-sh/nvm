@@ -6411,11 +6411,11 @@ nvm() {
       local NVM_SLUG_BINARY
       local NVM_SLUG_SOURCE
       if nvm_is_iojs_version "${NVM_VERSION}"; then
-        NVM_SLUG_BINARY="$(nvm_get_download_slug iojs binary std "${NVM_VERSION}")"
-        NVM_SLUG_SOURCE="$(nvm_get_download_slug iojs source std "${NVM_VERSION}")"
+        NVM_SLUG_BINARY="$(nvm_get_download_slug iojs binary "${NVM_VERSION#iojs-}")"
+        NVM_SLUG_SOURCE="$(nvm_get_download_slug iojs source "${NVM_VERSION#iojs-}")"
       else
-        NVM_SLUG_BINARY="$(nvm_get_download_slug node binary std "${NVM_VERSION}")"
-        NVM_SLUG_SOURCE="$(nvm_get_download_slug node source std "${NVM_VERSION}")"
+        NVM_SLUG_BINARY="$(nvm_get_download_slug node binary "${NVM_VERSION}")"
+        NVM_SLUG_SOURCE="$(nvm_get_download_slug node source "${NVM_VERSION}")"
       fi
 
       local NVM_UNINSTALL_NAME

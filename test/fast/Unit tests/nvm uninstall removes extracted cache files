@@ -1,0 +1,56 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+trap 'command rm -rf "${TEST_DIR}"' 0
+
+die () { echo "$@" >&2; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
+unset NVM_ONLY NVM_ONLY_SELECTED
+
+: nvm.sh
+# Some shells (e.g. dash) do not pass arguments to the dot command.
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+CACHE_DIR="$(nvm_cache_dir)" || die 'could not resolve cache directory'
+for FLAVOR in node iojs; do
+  case "${FLAVOR}" in
+    node) VERSION='v20.0.0'; OTHER_VERSION='v20.1.0'; make_fake_node "${VERSION}" ;;
+    iojs) VERSION='v3.3.1'; OTHER_VERSION='v3.3.0'; make_fake_iojs "${VERSION}" ;;
+  esac || die 'could not create installed version'
+  PREFIXED_VERSION="${VERSION}"
+  if [ "${FLAVOR}" = 'iojs' ]; then
+    PREFIXED_VERSION="iojs-${VERSION}"
+  fi
+  VERSION_PATH="$(nvm_version_path "${PREFIXED_VERSION}")" || die 'could not resolve installed version path'
+  BINARY_SLUG="$(nvm_get_download_slug "${FLAVOR}" binary "${VERSION}")" || die 'could not resolve binary slug'
+  SOURCE_SLUG="$(nvm_get_download_slug "${FLAVOR}" source "${VERSION}")" || die 'could not resolve source slug'
+  OTHER_BINARY_SLUG="$(nvm_get_download_slug "${FLAVOR}" binary "${OTHER_VERSION}")" || die 'could not resolve another binary slug'
+  OTHER_SOURCE_SLUG="$(nvm_get_download_slug "${FLAVOR}" source "${OTHER_VERSION}")" || die 'could not resolve another source slug'
+  BINARY_CACHE="${CACHE_DIR}/bin/${BINARY_SLUG}"
+  SOURCE_CACHE="${CACHE_DIR}/src/${SOURCE_SLUG}"
+  OTHER_BINARY_CACHE="${CACHE_DIR}/bin/${OTHER_BINARY_SLUG}"
+  OTHER_SOURCE_CACHE="${CACHE_DIR}/src/${OTHER_SOURCE_SLUG}"
+  mkdir -p "${BINARY_CACHE}/files" "${SOURCE_CACHE}/files/out" \
+    "${OTHER_BINARY_CACHE}/files" "${OTHER_SOURCE_CACHE}/files" \
+    || die 'could not create extracted cache directories'
+  touch "${BINARY_CACHE}/${BINARY_SLUG}.tar.gz" "${SOURCE_CACHE}/${SOURCE_SLUG}.tar.gz" \
+    "${BINARY_CACHE}/files/node" "${SOURCE_CACHE}/files/out/node" \
+    "${OTHER_BINARY_CACHE}/files/keep" "${OTHER_SOURCE_CACHE}/files/keep" \
+    || die 'could not create cache files'
+
+  nvm uninstall "${PREFIXED_VERSION}" || die "could not uninstall ${PREFIXED_VERSION}"
+
+  [ ! -d "${VERSION_PATH}" ] || die 'installed version was not removed'
+  [ ! -d "${BINARY_CACHE}/files" ] || die "extracted ${FLAVOR} binary cache was not removed"
+  [ ! -d "${SOURCE_CACHE}/files" ] || die "extracted ${FLAVOR} source cache was not removed"
+  [ -f "${BINARY_CACHE}/${BINARY_SLUG}.tar.gz" ] || die 'downloaded binary archive was removed'
+  [ -f "${SOURCE_CACHE}/${SOURCE_SLUG}.tar.gz" ] || die 'downloaded source archive was removed'
+  [ -f "${OTHER_BINARY_CACHE}/files/keep" ] || die 'another version binary cache was removed'
+  [ -f "${OTHER_SOURCE_CACHE}/files/keep" ] || die 'another version source cache was removed'
+done
