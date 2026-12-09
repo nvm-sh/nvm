@@ -2679,8 +2679,13 @@ nvm_ls() {
         fi
         return
       fi
-      if nvm_resolve_local_alias "${NVM_PATTERN}"; then
+      local NVM_ALIAS_VERSION
+      if NVM_ALIAS_VERSION="$(nvm_resolve_local_alias "${NVM_PATTERN}")"; then
+        nvm_echo "${NVM_ALIAS_VERSION}"
         return
+      elif [ -n "${NVM_ALIAS_VERSION}" ]; then
+        nvm_echo "${NVM_ALIAS_VERSION}"
+        return 3
       fi
       NVM_PATTERN="$(nvm_ensure_version_prefix "${NVM_PATTERN}")"
     ;;

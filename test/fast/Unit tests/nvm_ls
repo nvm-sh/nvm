@@ -1,0 +1,52 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@" >&2; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+unset NVM_ONLY NVM_ONLY_SELECTED
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+INSTALLED="$(nvm_version_path v22.0.0)/bin" || die 'could not resolve version path'
+mkdir -p "${INSTALLED}" "$(nvm_alias_path)" || die 'could not create fixture directories'
+printf '#!/bin/sh\necho v22.0.0\n' > "${INSTALLED}/node" || die 'could not write node fixture'
+chmod +x "${INSTALLED}/node" || die 'could not make node fixture executable'
+
+alias_to() {
+  nvm_echo "$2" > "$(nvm_alias_path)/$1" || die "could not write alias $1"
+}
+
+try nvm_ls 22
+[ "${CAPTURED_EXIT_CODE}" = 0 ] && [ "${CAPTURED_STDOUT}" = 'v22.0.0' ] || die "installed pattern: got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDOUT}<"
+
+try nvm_ls 23
+[ "${CAPTURED_EXIT_CODE}" = 3 ] && [ "${CAPTURED_STDOUT}" = 'N/A' ] || die "missing pattern: got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDOUT}<"
+
+alias_to live v22.0.0
+try nvm_ls live
+[ "${CAPTURED_EXIT_CODE}" = 0 ] && [ "${CAPTURED_STDOUT}" = 'v22.0.0' ] || die "alias to an installed version: got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDOUT}<"
+
+alias_to dead v99.0.0
+try nvm_ls dead
+[ "${CAPTURED_EXIT_CODE}" = 3 ] && [ "${CAPTURED_STDOUT}" = 'N/A' ] || die "alias to an uninstalled version: got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDOUT}<"
+
+alias_to partial 99
+try nvm_ls partial
+[ "${CAPTURED_EXIT_CODE}" = 3 ] && [ "${CAPTURED_STDOUT}" = 'N/A' ] || die "alias to an uninstalled partial version: got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDOUT}<"
+
+# an alias takes precedence over installed versions its name would match as a pattern
+alias_to v22 v99.0.0
+try nvm_ls v22
+[ "${CAPTURED_EXIT_CODE}" = 3 ] && [ "${CAPTURED_STDOUT}" = 'N/A' ] || die "alias named like a version: got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDOUT}<"
+
+nvm_ls dead > /dev/null
+[ -z "${NVM_ALIAS_VERSION+set}" ] || die 'leaked NVM_ALIAS_VERSION into the caller'
