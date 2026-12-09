@@ -7518,6 +7518,11 @@ nvm() {
       nvm_echo "Linking global packages from ${NVM_VERSION}..."
       if [ -n "${NVM_LINKS}" ]; then
         (
+          set --
+          if nvm_is_zsh; then
+            setopt shwordsplit
+            set -- -q
+          fi
           set -f; IFS='
 ' # necessary to turn off variable expansion except for newlines
           local NVM_LINK_EXIT_CODE
@@ -7526,8 +7531,8 @@ nvm() {
             set +f; unset IFS # restore variable expansion
             if [ -n "${LINK}" ]; then
               case "${LINK}" in
-                '/'*) (nvm_cd "${LINK}" && npm link) ;;
-                *) (nvm_cd "$(nvm_npm root -g)/../${LINK}" && npm link)
+                '/'*) (nvm_cd "$@" "${LINK}" && npm link) ;;
+                *) (nvm_cd "$@" "$(nvm_npm root -g)/../${LINK}" && npm link)
               esac || NVM_LINK_EXIT_CODE=$?
             fi
           done

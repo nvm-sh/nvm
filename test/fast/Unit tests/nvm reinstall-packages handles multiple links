@@ -1,0 +1,82 @@
+#!/bin/sh
+
+ORIG_NVM_DIR="${NVM_DIR}"
+TMP_DIR=''
+
+cleanup () {
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+  NVM_DIR="${ORIG_NVM_DIR}"
+  export NVM_DIR
+}
+
+die () { echo "$@" ; exit 1; }
+
+# Exercise the zsh-specific regression even when the test runner uses another shell.
+if [ -z "${ZSH_VERSION-}" ] && command -v zsh >/dev/null 2>&1; then
+  command zsh -f "$0" || die 'zsh relinking regression failed'
+fi
+
+trap cleanup 0
+
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TMP_DIR}/nvm"
+export NVM_DIR
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+# Prefix validation is unrelated to package relinking.
+nvm_die_on_prefix() { return 0; }
+make_fake_node v18.0.0 || die 'fake node v18.0.0 could not be made'
+make_fake_node v20.0.0 || die 'fake node v20.0.0 could not be made'
+make_fake_node v22.0.0 || die 'fake node v22.0.0 could not be made'
+mkdir -p "${TMP_DIR}/first package" "${TMP_DIR}/second package" "${NVM_DIR}/versions/node/v22.0.0/lib/node_modules" || die 'could not create package directories'
+LINK_CALLS="${TMP_DIR}/link-calls"
+
+npm () {
+  case "$1" in
+    --version) echo '10.0.0' ;;
+    list)
+      printf '%s\n' "${NVM_BIN%/bin}/lib" \
+        "first@1.0.0 -> ${TMP_DIR}/first package" \
+        'second@1.0.0 -> ./../../../../../second package'
+    ;;
+    root) echo "${NVM_BIN%/bin}/lib/node_modules" ;;
+    link) printf '%s:%s\n' "$(node -v)" "${PWD}" >> "${LINK_CALLS}" ;;
+    *) return 1 ;;
+  esac
+}
+
+if nvm_is_zsh; then
+  unsetopt shwordsplit || die 'could not disable zsh word splitting'
+fi
+
+nvm use --silent v22.0.0 || die 'could not activate target version'
+ORIG_PATH="${PATH}"
+ORIG_IFS="${IFS}"
+ORIG_OPTIONS="$(set +o)"
+
+# Internal directory changes must not select a package's .nvmrc version.
+if nvm_is_zsh; then
+  echo v18.0.0 > "${TMP_DIR}/first package/.nvmrc" || die 'could not write first package .nvmrc'
+  echo v18.0.0 > "${TMP_DIR}/second package/.nvmrc" || die 'could not write second package .nvmrc'
+  chpwd () {
+    if [ -f .nvmrc ]; then
+      nvm use --silent
+    fi
+  }
+fi
+
+nvm reinstall-packages v20.0.0 >/dev/null || die 'could not reinstall linked packages'
+EXPECTED="v22.0.0:${TMP_DIR}/first package
+v22.0.0:${TMP_DIR}/second package"
+[ "$(cat "${LINK_CALLS}")" = "${EXPECTED}" ] || die 'each linked package must be relinked under the target version, preserving spaces'
+[ "${PATH}" = "${ORIG_PATH}" ] || die 'the active version must not change'
+[ "${IFS}" = "${ORIG_IFS}" ] || die 'IFS must not change'
+[ "$(set +o)" = "${ORIG_OPTIONS}" ] || die 'caller shell options must not change'
