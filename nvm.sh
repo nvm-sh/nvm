@@ -690,7 +690,7 @@ nvm_install_latest_npm() {
       nvm_echo '* `npm` v2.x needs to first jump to the latest v2 to be able to upgrade further'
       $NVM_NPM_CMD install -g npm@2
     fi
-  fi
+  fi || return $?
 
   if [ $NVM_IS_0_9 -eq 1 ] || [ $NVM_IS_0_6 -eq 1 ]; then
     nvm_echo '* node v0.6 and v0.9 are unable to upgrade further'
@@ -861,7 +861,7 @@ nvm_install_latest_npm() {
     elif [ $NVM_IS_10_OR_ABOVE -eq 0 ]; then
       if nvm_version_greater 4.4.4 "${NPM_VERSION}"; then
         nvm_echo '* `npm` `v4.4.4` or later is required to install npm v6.14.18'
-        $NVM_NPM_CMD install -g npm@4
+        $NVM_NPM_CMD install -g npm@4 || return $?
       fi
       nvm_echo '* `npm` `v6.x` is the last version that works on `node` below `v10.0.0`'
       $NVM_NPM_CMD install -g npm@6
@@ -905,7 +905,7 @@ nvm_install_latest_npm() {
       nvm_echo '* Installing latest `npm`; if this does not work on your node version, please report a bug!'
       $NVM_NPM_CMD install -g npm
     fi
-  fi
+  fi || return $?
   nvm_echo "* npm upgraded to: v$(nvm_npm --version 2>/dev/null)"
 }
 
