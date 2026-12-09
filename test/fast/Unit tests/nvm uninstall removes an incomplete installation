@@ -1,0 +1,77 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@" >&2; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_INSTALL_LOCK NVM_INSTALL_LOCK_TIMEOUT NVM_INSTALL_LOCK_STALE
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+VERSION='v22.0.0'
+INSTALL_DIR="$(nvm_version_path "${VERSION}")" || die 'could not resolve version path'
+LOCK="$(nvm_cache_dir)/locks/$(nvm_install_lock_name "${VERSION}")"
+
+# an interrupted install leaves the version directory without bin/node
+mkdir -p "${INSTALL_DIR}" || die 'could not create incomplete installation'
+nvm alias leftover "${VERSION}" > /dev/null 2>&1 || die 'could not create alias'
+nvm uninstall "${VERSION}" > "${TEST_DIR}/stdout" 2> "${TEST_DIR}/stderr" || die "exact version: expected success, got $? >$(cat "${TEST_DIR}/stderr")<"
+[ "$(cat "${TEST_DIR}/stdout")" = "Uninstalled node ${VERSION}
+Deleted alias leftover - restore it with \`nvm alias \"leftover\" \"${VERSION}\"\`" ] || die "exact version: unexpected output >$(cat "${TEST_DIR}/stdout")<"
+[ ! -d "${INSTALL_DIR}" ] || die 'exact version: incomplete installation was not removed'
+[ ! -f "$(nvm_alias_path)/leftover" ] || die 'exact version: alias to the removed version was kept'
+[ ! -d "${LOCK}" ] || die 'exact version: install lock was not released'
+[ -z "${NVM_INSTALL_LOCK_TIMEOUT+set}" ] && [ -z "${NVM_INSTALL_LOCK+set}" ] || die 'exact version: leaked lock variables into the caller'
+
+mkdir -p "${INSTALL_DIR}" || die 'could not recreate incomplete installation'
+try nvm uninstall 22
+[ "${CAPTURED_EXIT_CODE}" = 0 ] && [ "${CAPTURED_STDOUT}" = "Uninstalled node ${VERSION}" ] || die "partial version: got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDOUT}<"
+[ ! -d "${INSTALL_DIR}" ] || die 'partial version: incomplete installation was not removed'
+
+IOJS_DIR="$(nvm_version_path iojs-v3.3.1)" || die 'could not resolve io.js version path'
+mkdir -p "${IOJS_DIR}" || die 'could not create incomplete io.js installation'
+try nvm uninstall iojs-v3.3.1
+[ "${CAPTURED_EXIT_CODE}" = 0 ] && [ "${CAPTURED_STDOUT}" = 'Uninstalled io.js v3.3.1' ] || die "io.js: got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDOUT}<"
+[ ! -d "${IOJS_DIR}" ] || die 'io.js: incomplete installation was not removed'
+
+# an install that holds the lock may still be filling in the directory
+EXTRACTING="$(nvm_cache_dir)/bin/$(nvm_get_download_slug node binary "${VERSION}")/files" || die 'could not resolve extraction directory'
+mkdir -p "${INSTALL_DIR}" "${LOCK}" "${EXTRACTING}" || die 'could not create locked installation'
+try_err nvm uninstall "${VERSION}"
+[ "${CAPTURED_EXIT_CODE}" = 1 ] || die "locked: expected 1, got ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDERR}" in
+  *"If no other install is running, remove ${LOCK} and try again.
+Did not uninstall node ${VERSION}, since an install of it may still be running.") ;;
+  *) die "locked: unexpected error >${CAPTURED_STDERR}<" ;;
+esac
+[ -d "${INSTALL_DIR}" ] && [ -d "${LOCK}" ] && [ -d "${EXTRACTING}" ] || die 'locked: removed the directory, extraction, or lock of a running install'
+command rmdir "${LOCK}" || die 'could not remove lock fixture'
+command rm -rf "${INSTALL_DIR}" || die 'could not remove locked installation fixture'
+
+try_err nvm uninstall v23.0.0
+[ "${CAPTURED_STDERR}" = "Version 'v23.0.0' is not installed." ] || die "absent: unexpected error >${CAPTURED_STDERR}<"
+
+# a directory in the legacy layout is left alone
+mkdir -p "${NVM_DIR}/v0.10.7" || die 'could not create legacy directory'
+try_err nvm uninstall v0.10.7
+[ "${CAPTURED_STDERR}" = "Version 'v0.10.7' is not installed." ] || die "legacy: unexpected error >${CAPTURED_STDERR}<"
+[ -d "${NVM_DIR}/v0.10.7" ] || die 'legacy: directory was removed'
+
+# without a lock root, uninstall must not release a lock the caller named
+CALLER_DIR="${TEST_DIR}/caller"
+mkdir -p "${INSTALL_DIR}" "${CALLER_DIR}" || die 'could not create caller fixture'
+command rm -rf "$(nvm_cache_dir)/locks" || die 'could not remove the lock root'
+: > "$(nvm_cache_dir)/locks" || die 'could not block the lock root'
+NVM_INSTALL_LOCK="${CALLER_DIR}"
+nvm uninstall "${VERSION}" > /dev/null 2>&1 || die 'unlocked: uninstall failed'
+[ ! -d "${INSTALL_DIR}" ] || die 'unlocked: incomplete installation was not removed'
+[ -d "${CALLER_DIR}" ] && [ "${NVM_INSTALL_LOCK-}" = "${CALLER_DIR}" ] || die "unlocked: changed the caller's NVM_INSTALL_LOCK"

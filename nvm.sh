@@ -6490,18 +6490,43 @@ nvm() {
         return 1
       fi
 
+      local NVM_INCOMPLETE_INSTALL
+      NVM_INCOMPLETE_INSTALL=0
       if ! nvm_is_version_installed "${NVM_VERSION}"; then
         if nvm_explain_excluded_version "${NVM_PATTERN}"; then
           return 1
         fi
-        local NVM_REQUESTED_VERSION
-        NVM_REQUESTED_VERSION="${NVM_PATTERN}"
-        if [ "_${NVM_VERSION}" != "_N/A" ] && [ "_${NVM_VERSION}" != "_${NVM_PATTERN}" ]; then
-          nvm_err "Version '${NVM_VERSION}' (inferred from ${NVM_PATTERN}) is not installed."
+
+        # a failed install can leave a version directory without a binary, which `nvm ls` still lists
+        local NVM_INCOMPLETE_VERSION
+        if [ "_${NVM_VERSION}" = '_N/A' ]; then
+          NVM_INCOMPLETE_VERSION="$(nvm_ensure_version_prefix "${NVM_PATTERN}")"
         else
-          nvm_err "Version '${NVM_REQUESTED_VERSION}' is not installed."
+          NVM_INCOMPLETE_VERSION="${NVM_VERSION}"
         fi
-        return
+        local NVM_INCOMPLETE_PATH
+        NVM_INCOMPLETE_PATH=''
+        if nvm_is_valid_version "${NVM_INCOMPLETE_VERSION}"; then
+          NVM_INCOMPLETE_PATH="$(nvm_version_path "${NVM_INCOMPLETE_VERSION}")"
+        fi
+        case "${NVM_INCOMPLETE_PATH}" in
+          "${NVM_DIR}/versions/"*)
+            if [ -d "${NVM_INCOMPLETE_PATH}" ]; then
+              NVM_VERSION="${NVM_INCOMPLETE_VERSION}"
+              NVM_INCOMPLETE_INSTALL=1
+            fi
+          ;;
+        esac
+        if [ "${NVM_INCOMPLETE_INSTALL}" -eq 0 ]; then
+          local NVM_REQUESTED_VERSION
+          NVM_REQUESTED_VERSION="${NVM_PATTERN}"
+          if [ "_${NVM_VERSION}" != "_N/A" ] && [ "_${NVM_VERSION}" != "_${NVM_PATTERN}" ]; then
+            nvm_err "Version '${NVM_VERSION}' (inferred from ${NVM_PATTERN}) is not installed."
+          else
+            nvm_err "Version '${NVM_REQUESTED_VERSION}' is not installed."
+          fi
+          return
+        fi
       fi
 
       local NVM_SLUG_BINARY
@@ -6532,6 +6557,18 @@ nvm() {
         return 1
       fi
 
+      if [ "${NVM_INCOMPLETE_INSTALL}" -eq 1 ]; then
+        # an install still holding its lock may be filling in the directory and cache
+        local NVM_INSTALL_LOCK_TIMEOUT
+        NVM_INSTALL_LOCK_TIMEOUT=0
+        local NVM_INSTALL_LOCK
+        NVM_INSTALL_LOCK=''
+        if ! nvm_acquire_install_lock "${NVM_VERSION}"; then
+          nvm_err "Did not uninstall ${NVM_UNINSTALL_NAME}, since an install of it may still be running."
+          return 1
+        fi
+      fi
+
       # Delete all files related to target version.
       local NVM_CACHE_DIR
       NVM_CACHE_DIR="$(nvm_cache_dir)"
@@ -6549,6 +6586,9 @@ nvm() {
         NVM_UNINSTALL_FAILED=1
       else
         nvm_echo "Uninstalled ${NVM_UNINSTALL_NAME}"
+      fi
+      if [ "${NVM_INCOMPLETE_INSTALL}" -eq 1 ]; then
+        nvm_release_install_lock
       fi
 
       # rm any aliases that point to uninstalled version.
