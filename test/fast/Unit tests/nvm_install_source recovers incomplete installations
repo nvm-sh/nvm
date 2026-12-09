@@ -1,0 +1,146 @@
+#!/bin/sh
+
+WORK=''
+cleanup () { [ -z "${WORK}" ] || rm -rf "${WORK}"; }
+die () { echo "$@"; exit 1; }
+trap cleanup 0
+
+WORK="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${WORK}/nvm"
+HOME="${WORK}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}" "${HOME}" || die 'could not create test directories'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh
+
+NVM_TEST_OS="$(nvm_get_os)" || die 'could not detect operating system'
+if [ "${NVM_TEST_OS}" = win ]; then
+  echo 'Source installation is not supported on non-WSL Windows'
+  exit 0
+fi
+
+set -e
+unset PREFIX NVM_MIN NVM_ONLY NVM_ONLY_SELECTED NVM_NO_SOURCE_FALLBACK
+unset NVM_INSTALL_THIRD_PARTY_HOOK NVM_TEST_SOURCE_FAIL_BUILD NVM_TEST_SOURCE_FAIL_INSTALL
+unset MAKEFLAGS MFLAGS MAKEOVERRIDES
+NPM_PREFIX_VARS="$(command awk 'BEGIN { for (name in ENVIRON) if (toupper(name) == "NPM_CONFIG_PREFIX") print name }')"
+while IFS= read -r NPM_PREFIX_VAR; do
+  [ -z "${NPM_PREFIX_VAR}" ] || unset "${NPM_PREFIX_VAR}"
+done <<EOF_PREFIX
+${NPM_PREFIX_VARS}
+EOF_PREFIX
+
+# The tiny source fixture has no npm.
+nvm_install_npm_if_needed() { return 0; }
+nvm_print_npm_version() { :; }
+
+NVM_TEST_VERSION='v3.99.9'
+NVM_PREFIXED_TEST_VERSION="iojs-${NVM_TEST_VERSION}"
+SLUG="$(nvm_get_download_slug iojs source "${NVM_TEST_VERSION}")"
+COMPRESSION="$(nvm_get_artifact_compression "${NVM_TEST_VERSION}")"
+CACHE_DIR="$(nvm_cache_dir)/src/${SLUG}"
+STAGING="${WORK}/staging"
+mkdir -p "${STAGING}/${SLUG}" "${CACHE_DIR}"
+cp ../../fixtures/fake-source-tarball/configure ../../fixtures/fake-source-tarball/Makefile "${STAGING}/${SLUG}/"
+chmod +x "${STAGING}/${SLUG}/configure"
+printf '%s\n' "${NVM_TEST_VERSION}" > "${STAGING}/${SLUG}/VERSION"
+# Add failure targets only to this test's copy of the shared fixture.
+{
+  printf '\n%s\n' 'ifeq ($(NVM_TEST_SOURCE_FAIL_BUILD),1)' 'all: nvm-test-fail-build' '.PHONY: nvm-test-fail-build' 'nvm-test-fail-build:'
+  printf '\t%s\n' "@echo 'test source build failed' >&2; exit 1"
+  printf '%s\n' 'endif' 'ifeq ($(NVM_TEST_SOURCE_FAIL_INSTALL),1)' 'install: nvm-test-fail-install' '.PHONY: nvm-test-fail-install' 'nvm-test-fail-install:'
+  printf '\t%s\n' "@mkdir -p \"\$(PREFIX)/bin\" && touch \"\$(PREFIX)/bin/partial\" && echo 'test source install failed' >&2; exit 1"
+  printf '%s\n' 'endif'
+} >> "${STAGING}/${SLUG}/Makefile"
+if [ "${COMPRESSION}" = 'tar.xz' ]; then
+  if [ "${NVM_TEST_OS}" = openbsd ]; then
+    (cd "${STAGING}" && tar -cf "${CACHE_DIR}/${SLUG}.tar" "${SLUG}")
+    xz -f "${CACHE_DIR}/${SLUG}.tar"
+  else
+    (cd "${STAGING}" && tar -cJf "${CACHE_DIR}/${SLUG}.${COMPRESSION}" "${SLUG}")
+  fi
+else
+  (cd "${STAGING}" && tar -czf "${CACHE_DIR}/${SLUG}.${COMPRESSION}" "${SLUG}")
+fi
+
+VERSION_PATH="$(nvm_version_path "${NVM_PREFIXED_TEST_VERSION}")"
+case "${VERSION_PATH}" in
+  "${NVM_DIR}/"*) ;;
+  *) die 'unexpected version path' ;;
+esac
+mkdir -p "${VERSION_PATH}/bin" "${VERSION_PATH}/lib"
+# An executable but empty node is not a valid completed installation.
+: > "${VERSION_PATH}/bin/node"
+chmod +x "${VERSION_PATH}/bin/node"
+echo 'partial install' > "${VERSION_PATH}/lib/stale"
+
+NVM_TEST_SOURCE_FAIL_BUILD=1
+export NVM_TEST_SOURCE_FAIL_BUILD
+try_err nvm install -s -j 1 --offline "${NVM_PREFIXED_TEST_VERSION}"
+unset NVM_TEST_SOURCE_FAIL_BUILD
+[ "${CAPTURED_EXIT_CODE}" -ne 0 ] || die 'source install succeeded after a failed build'
+case "${CAPTURED_STDERR}" in
+  *'test source build failed'*"nvm: install ${NVM_TEST_VERSION} failed!"*) ;;
+  *) die "unexpected build failure: ${CAPTURED_STDERR}" ;;
+esac
+[ -f "${VERSION_PATH}/lib/stale" ] || die 'a failed build removed the partial installation'
+
+NVM_TEST_SOURCE_FAIL_INSTALL=1
+export NVM_TEST_SOURCE_FAIL_INSTALL
+try_err nvm install -s -j 1 --offline "${NVM_PREFIXED_TEST_VERSION}"
+unset NVM_TEST_SOURCE_FAIL_INSTALL
+[ "${CAPTURED_EXIT_CODE}" -ne 0 ] || die 'source install succeeded after a failed make install'
+case "${CAPTURED_STDERR}" in
+  *'test source install failed'*"nvm: install ${NVM_TEST_VERSION} failed!"*) ;;
+  *) die "unexpected install failure: ${CAPTURED_STDERR}" ;;
+esac
+
+# A partial installation that cannot be removed must stop the install.
+REAL_RM="$(command -v rm)" || die 'could not find rm'
+mkdir -p "${WORK}/bin" || die 'could not create the rm stub directory'
+cat > "${WORK}/bin/rm" <<EOF_RM || die 'could not write the rm stub'
+#!/bin/sh
+if [ "\$#" -eq 2 ] && [ "\$1" = -rf ] && [ "\$2" = "\${NVM_TEST_RM_FAIL-}" ]; then
+  echo 'test rm failed' >&2
+  exit 1
+fi
+exec '${REAL_RM}' "\$@"
+EOF_RM
+chmod +x "${WORK}/bin/rm" || die 'could not make the rm stub executable'
+NVM_TEST_PATH="${PATH}"
+PATH="${WORK}/bin:${PATH}"
+NVM_TEST_RM_FAIL="${VERSION_PATH}"
+export PATH NVM_TEST_RM_FAIL
+try_err nvm install -s -j 1 --offline "${NVM_PREFIXED_TEST_VERSION}"
+PATH="${NVM_TEST_PATH}"
+unset NVM_TEST_RM_FAIL
+[ "${CAPTURED_EXIT_CODE}" -ne 0 ] || die 'source install succeeded after failing to remove the partial installation'
+case "${CAPTURED_STDERR}" in
+  *'test rm failed'*"nvm: install ${NVM_TEST_VERSION} failed!"*) ;;
+  *) die "unexpected removal failure: ${CAPTURED_STDERR}" ;;
+esac
+[ -e "${VERSION_PATH}/bin/partial" ] && [ ! -e "${VERSION_PATH}/bin/node" ] || die 'make install ran after removal failed'
+
+nvm install -s -j 1 --offline "${NVM_PREFIXED_TEST_VERSION}" || die 'source install retry failed'
+[ ! -e "${VERSION_PATH}/lib/stale" ] || die 'the partial install was not replaced'
+[ ! -e "${VERSION_PATH}/bin/partial" ] || die 'the failed install was not replaced'
+nvm_is_version_installed "${NVM_PREFIXED_TEST_VERSION}" || die 'version not installed'
+[ "$(command -v node)" = "${VERSION_PATH}/bin/node" ] || die 'the installed node is not active'
+VERSION_OUTPUT="$(node --version)" || die 'installed node failed'
+[ "${VERSION_OUTPUT}" = "${NVM_TEST_VERSION}" ] || die "unexpected node version: ${VERSION_OUTPUT}"
+
+# Another caller can finish installing while this one waits for the lock.
+nvm deactivate --silent
+rm -rf "${VERSION_PATH}"
+nvm_acquire_install_lock() {
+  make_fake_iojs "${NVM_TEST_VERSION}" || return
+  mkdir -p "${VERSION_PATH}/lib" || return
+  echo 'global package' > "${VERSION_PATH}/lib/keep"
+}
+nvm_download_artifact() { nvm_err 'a completed installation must not be rebuilt'; return 1; }
+nvm install -s -j 1 --offline "${NVM_PREFIXED_TEST_VERSION}" || die 'could not reuse the completed installation'
+[ -f "${VERSION_PATH}/lib/keep" ] || die 'the completed installation was replaced'

@@ -4739,7 +4739,7 @@ nvm_install_source() {
     nvm_echo '$>'./configure --prefix="${VERSION_PATH}" $ADDITIONAL_PARAMETERS'<' && \
     ./configure --prefix="${VERSION_PATH}" $ADDITIONAL_PARAMETERS && \
     $make -j "${NVM_MAKE_JOBS}" ${MAKE_CXX-} && \
-    command rm -f "${VERSION_PATH}" 2>/dev/null && \
+    command rm -rf "${VERSION_PATH}" && \
     $make -j "${NVM_MAKE_JOBS}" ${MAKE_CXX-} install
   ); then
     nvm_err "nvm: install ${VERSION} failed!"
