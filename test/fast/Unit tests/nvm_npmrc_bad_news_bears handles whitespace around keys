@@ -1,0 +1,27 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () { [ -z "${TEST_DIR}" ] || rm -rf "${TEST_DIR}"; }
+die () { echo "$@"; exit 1; }
+trap cleanup 0
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NPMRC="${TEST_DIR}/test.npmrc"
+
+check_key () {
+  printf '%b' "$1" > "${NPMRC}" || die 'could not write npmrc fixture'
+  try nvm_npmrc_bad_news_bears "${NPMRC}"
+  [ "${CAPTURED_EXIT_CODE}" = "$2" ] || die "$1: expected status $2, got ${CAPTURED_EXIT_CODE}"
+}
+
+check_key 'prefix\t=x\n' 0
+check_key ' prefix=x\n' 0
+check_key '\tglobalconfig \t= x\n' 0
+check_key '  # prefix=x\n\t; globalconfig=x\n' 1
+check_key ' prefix x=x\n\tglobalconfigfoo=x\n' 1

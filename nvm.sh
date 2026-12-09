@@ -4914,7 +4914,8 @@ nvm_npmrc_bad_news_bears() {
           continue
         ;;
       esac
-      NVM_NPMRC_KEY="${NVM_NPMRC_KEY%"${NVM_NPMRC_KEY##*[! ]}"}"
+      NVM_NPMRC_KEY="${NVM_NPMRC_KEY#"${NVM_NPMRC_KEY%%[![:space:]]*}"}"
+      NVM_NPMRC_KEY="${NVM_NPMRC_KEY%"${NVM_NPMRC_KEY##*[![:space:]]}"}"
       case "${NVM_NPMRC_KEY}" in
         prefix | globalconfig)
           return 0

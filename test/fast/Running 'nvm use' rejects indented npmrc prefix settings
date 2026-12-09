@@ -1,0 +1,55 @@
+#!/bin/sh
+
+ORIG_NVM_DIR="${NVM_DIR}"
+ORIG_HOME="${HOME}"
+TMP_DIR=''
+
+cleanup () {
+  [ -z "${TMP_DIR}" ] || rm -rf "${TMP_DIR}"
+  NVM_DIR="${ORIG_NVM_DIR}"
+  HOME="${ORIG_HOME}"
+  export NVM_DIR HOME
+}
+
+die () { echo "$@" ; exit 1; }
+trap 'cleanup || :' 0
+
+: nvm.sh
+set -- --no-use
+\. ../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+\. ../common.sh
+
+unset PREFIX || die 'could not unset PREFIX'
+NPM_PREFIX_VARS="$(command awk 'BEGIN { for (name in ENVIRON) if (toupper(name) == "NPM_CONFIG_PREFIX") print name }')" || die 'could not enumerate npm prefix variables'
+while IFS= read -r NPM_PREFIX_VAR; do
+  [ -z "${NPM_PREFIX_VAR}" ] || unset "${NPM_PREFIX_VAR}" || die 'could not unset npm prefix variable'
+done <<EOF
+${NPM_PREFIX_VARS}
+EOF
+
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TMP_DIR}/nvm"
+HOME="${TMP_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${HOME}" || die 'could not create temporary home'
+make_fake_node v20.0.0 || die 'could not make fake node'
+
+# npm accepts spaces and tabs around the key, so this still changes its
+# global install location and must be rejected by the normal `nvm use` path.
+printf '  prefix\t= %s/npm-global\n' "${TMP_DIR}" > "${HOME}/.npmrc" || die 'could not write user npmrc'
+try_err nvm use --silent v20.0.0
+[ "${CAPTURED_EXIT_CODE}" = 11 ] || die "nvm use should reject the indented prefix; got ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDERR}" in
+  *'Your user'*'s .npmrc file'*'has a `globalconfig` and/or a `prefix` setting'*) ;;
+  *) die "nvm use should identify the user npmrc; got >${CAPTURED_STDERR}<" ;;
+esac
+
+# Commenting out the same setting must allow the version to be used again.
+printf '  # prefix\t= %s/npm-global\n' "${TMP_DIR}" > "${HOME}/.npmrc" || die 'could not write commented user npmrc'
+try_err nvm use --silent v20.0.0
+[ "${CAPTURED_EXIT_CODE}" = 0 ] || die "nvm use should ignore the commented prefix; got >${CAPTURED_STDERR}<"
+
+cleanup
+trap - 0
