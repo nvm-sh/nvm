@@ -1,0 +1,253 @@
+#!/bin/sh
+
+ORIG_NVM_DIR="${NVM_DIR}"
+ORIG_PATH="${PATH}"
+ORIG_HOME="${HOME}"
+TMP_DIR=''
+
+cleanup () {
+  PATH="${ORIG_PATH}"
+  NVM_DIR="${ORIG_NVM_DIR}"
+  HOME="${ORIG_HOME}"
+  export PATH NVM_DIR HOME
+  [ -z "${TMP_DIR}" ] || rm -rf "${TMP_DIR}"
+}
+
+die () { echo "$@" ; exit 1; }
+trap 'cleanup || :' 0
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh
+
+unset PREFIX || die 'could not unset PREFIX'
+NPM_PREFIX_VARS="$(command awk 'BEGIN { for (name in ENVIRON) if (toupper(name) == "NPM_CONFIG_PREFIX") print name }')" || die 'could not enumerate npm prefix variables'
+while IFS= read -r NPM_PREFIX_VAR; do
+  [ -z "${NPM_PREFIX_VAR}" ] || unset "${NPM_PREFIX_VAR}" || die 'could not unset npm prefix variable'
+done <<EOF_PREFIX
+${NPM_PREFIX_VARS}
+EOF_PREFIX
+
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TMP_DIR}/nvm"
+HOME="${TMP_DIR}/home"
+NVM_TEST_WORK="${TMP_DIR}"
+export NVM_DIR HOME NVM_TEST_WORK
+NVM_TEST_LINKS="${TMP_DIR}/linked package"
+mkdir -p "${HOME}" "${NVM_TEST_LINKS}" || die 'could not create test directories'
+make_fake_node v20.0.0 || die 'could not create source version'
+make_fake_node v22.0.0 || die 'could not create target version'
+
+cat > "${NVM_DIR}/versions/node/v22.0.0/bin/npm" <<'EOF_NPM' || die 'could not create fake npm'
+#!/bin/sh
+case "${1}" in
+  install)
+    : > "${NVM_TEST_WORK}/installed" || exit 2
+    if [ "${NVM_TEST_NPM_EXIT_CODE}" -ne 0 ]; then
+      echo 'test npm install failed' >&2
+    fi
+    exit "${NVM_TEST_NPM_EXIT_CODE}"
+  ;;
+  link)
+    pwd >> "${NVM_TEST_WORK}/linked" || exit 2
+    if [ "${NVM_TEST_LINK_EXIT_CODE}" -ne 0 ] && { [ -z "${NVM_TEST_FAIL_LINK}" ] || [ "${PWD}" = "${NVM_TEST_FAIL_LINK}" ]; }; then
+      echo 'test npm link failed' >&2
+      exit "${NVM_TEST_LINK_EXIT_CODE}"
+    fi
+    exit 0
+  ;;
+  --version) echo '10.0.0' ;;
+  *) exit 1 ;;
+esac
+EOF_NPM
+chmod +x "${NVM_DIR}/versions/node/v22.0.0/bin/npm" || die 'could not make fake npm executable'
+nvm use --silent v22.0.0 || die 'could not activate target version'
+[ "$(command -v npm)" = "${NVM_DIR}/versions/node/v22.0.0/bin/npm" ] || die 'fake npm was not selected'
+NVM_TEST_INSTALLS='test-package@1.0.0'
+NVM_TEST_FAIL_LINK=''
+export NVM_TEST_FAIL_LINK
+nvm_npm_global_modules () { nvm_echo "${NVM_TEST_INSTALLS} //// ${NVM_TEST_LINKS}"; }
+
+reset_records () {
+  rm -f "${TMP_DIR}/installed" "${TMP_DIR}/linked" || die 'could not reset npm records'
+}
+
+assert_records () {
+  if [ -n "${NVM_TEST_INSTALLS}" ]; then
+    [ -f "${TMP_DIR}/installed" ] || die "$*: did not reach npm install"
+  else
+    [ ! -e "${TMP_DIR}/installed" ] || die "$*: unexpectedly installed packages"
+  fi
+  if [ -n "${NVM_TEST_LINKS}" ]; then
+    [ "$(cat "${TMP_DIR}/linked")" = "${NVM_TEST_LINKS}" ] || die "$*: did not link from the expected package directories"
+  else
+    [ ! -e "${TMP_DIR}/linked" ] || die "$*: unexpectedly linked a package"
+  fi
+}
+
+assert_reported () {
+  case "${CAPTURED_STDERR}" in
+    *'test npm '*' failed'*'Failed reinstalling global packages from v20.0.0.'*) ;;
+    *) die "$*: missing nvm's migration failure diagnostic after npm's >${CAPTURED_STDERR}<" ;;
+  esac
+}
+
+check_migration () {
+  reset_records
+  NVM_TEST_NPM_EXIT_CODE=1
+  NVM_TEST_LINK_EXIT_CODE=0
+  export NVM_TEST_NPM_EXIT_CODE NVM_TEST_LINK_EXIT_CODE
+  try_err nvm "$@"
+  [ "${CAPTURED_EXIT_CODE}" -ne 0 ] || die "$*: succeeded after npm install failed"
+  case "${CAPTURED_STDERR}" in
+    *'test npm install failed'*) ;;
+    *) die "$*: missing npm failure diagnostic"
+  esac
+  assert_reported "$@"
+  assert_records "$@"
+
+  reset_records
+  NVM_TEST_NPM_EXIT_CODE=0
+  try_err nvm "$@"
+  [ "${CAPTURED_EXIT_CODE}" -eq 0 ] || die "$*: successful migration failed: ${CAPTURED_STDERR}"
+  assert_records "$@"
+}
+
+check_migration reinstall-packages v20.0.0
+check_migration copy-packages v20.0.0
+check_migration install --offline --skip-default-packages --reinstall-packages-from=v20.0.0 v22.0.0
+
+# A failed install takes precedence even if linking fails and --save is used.
+(
+  cd "${TMP_DIR}" || die 'could not enter temporary project'
+  printf 'v18.0.0\n' > .nvmrc || die 'could not seed .nvmrc'
+  reset_records
+  NVM_TEST_NPM_EXIT_CODE=1
+  NVM_TEST_LINK_EXIT_CODE=0
+  try_err nvm reinstall-packages v20.0.0
+  NVM_TEST_INSTALL_STATUS="${CAPTURED_EXIT_CODE}"
+  [ "${NVM_TEST_INSTALL_STATUS}" -ne 0 ] || die 'npm install failure was masked'
+  assert_records reinstall-packages
+
+  reset_records
+  NVM_TEST_LINK_EXIT_CODE=7
+  [ "${NVM_TEST_INSTALL_STATUS}" -ne "${NVM_TEST_LINK_EXIT_CODE}" ] || NVM_TEST_LINK_EXIT_CODE=8
+  try_err nvm install --offline --skip-default-packages --save --alias=migrated --reinstall-packages-from=v20.0.0 v22.0.0
+  [ "${CAPTURED_EXIT_CODE}" = "${NVM_TEST_INSTALL_STATUS}" ] || die 'linking or saving masked the npm install status'
+  case "${CAPTURED_STDERR}" in
+    *'test npm install failed'*'test npm link failed'*) ;;
+    *) die 'missing migration failure diagnostics' ;;
+  esac
+  assert_reported install
+  assert_records install
+  [ "$(cat .nvmrc)" = 'v18.0.0' ] || die 'failed migration changed .nvmrc'
+  [ ! -e "$(nvm_alias_path)/migrated" ] || die 'failed migration created the alias'
+) || die 'combined migration failure check failed'
+
+# Preserve the status of a failing link when package installation succeeds.
+reset_records
+NVM_TEST_NPM_EXIT_CODE=0
+NVM_TEST_LINK_EXIT_CODE=1
+export NVM_TEST_NPM_EXIT_CODE NVM_TEST_LINK_EXIT_CODE
+try_err nvm reinstall-packages v20.0.0
+[ "${CAPTURED_EXIT_CODE}" -ne 0 ] || die 'successful install masked a failed link'
+case "${CAPTURED_STDERR}" in
+  *'test npm link failed'*) ;;
+  *) die 'missing npm link failure diagnostic'
+esac
+assert_reported reinstall-packages
+assert_records reinstall-packages
+
+NVM_TEST_LINKS=''
+check_migration reinstall-packages v20.0.0
+
+# Exercise link status propagation independently of zsh word splitting.
+if nvm_is_zsh; then
+  setopt shwordsplit || die 'could not enable zsh word splitting'
+fi
+
+# An earlier failed link must not prevent a later link or be masked by it.
+NVM_TEST_FIRST_LINK="${TMP_DIR}/first linked package"
+NVM_TEST_SECOND_LINK="${TMP_DIR}/second linked package"
+mkdir -p "${NVM_TEST_FIRST_LINK}" "${NVM_TEST_SECOND_LINK}" || die 'could not create linked package directories'
+NVM_TEST_LINKS="${NVM_TEST_FIRST_LINK}
+${NVM_TEST_SECOND_LINK}"
+NVM_TEST_FAIL_LINK="${NVM_TEST_FIRST_LINK}"
+
+check_link_migration () {
+  reset_records
+  NVM_TEST_NPM_EXIT_CODE=0
+  NVM_TEST_LINK_EXIT_CODE=1
+  export NVM_TEST_NPM_EXIT_CODE NVM_TEST_LINK_EXIT_CODE
+  try_err nvm "$@"
+  [ "${CAPTURED_EXIT_CODE}" -ne 0 ] || die "$*: a successful later link masked an earlier failure"
+  case "${CAPTURED_STDERR}" in
+    *'test npm link failed'*) ;;
+    *) die "$*: missing npm link failure diagnostic" ;;
+  esac
+  assert_reported "$@"
+  assert_records "$@"
+
+  reset_records
+  NVM_TEST_LINK_EXIT_CODE=0
+  try_err nvm "$@"
+  [ "${CAPTURED_EXIT_CODE}" -eq 0 ] || die "$*: successful links failed: ${CAPTURED_STDERR}"
+  assert_records "$@"
+}
+
+for NVM_TEST_INSTALLS in 'test-package@1.0.0' ''; do
+  check_link_migration reinstall-packages v20.0.0
+  check_link_migration copy-packages v20.0.0
+  check_link_migration install --offline --skip-default-packages --reinstall-packages-from=v20.0.0 v22.0.0
+done
+
+# A failed directory change is also a migration failure; still link the next package.
+reset_records
+NVM_TEST_INSTALLS=''
+NVM_TEST_LINK_EXIT_CODE=0
+NVM_TEST_LINKS="${TMP_DIR}/missing linked package
+${NVM_TEST_SECOND_LINK}"
+try_err nvm reinstall-packages v20.0.0
+[ "${CAPTURED_EXIT_CODE}" -ne 0 ] || die 'a successful link masked a failed directory change'
+[ ! -e "${TMP_DIR}/installed" ] || die 'unexpected npm install'
+[ "$(cat "${TMP_DIR}/linked")" = "${NVM_TEST_SECOND_LINK}" ] || die 'did not link the remaining package'
+
+# A fresh install also fails when migration fails, without saving or aliasing.
+(
+  NVM_TEST_PROJECT="${TMP_DIR}/fresh project"
+  mkdir -p "${NVM_TEST_PROJECT}" || die 'could not create fresh project'
+  cd "${NVM_TEST_PROJECT}" || die 'could not enter fresh project'
+  nvm_ls_remote() { [ "$1" = v24.0.0 ] && nvm_echo v24.0.0; }
+  nvm_ls_remote_iojs() { nvm_echo 'N/A'; return 3; }
+  nvm_binary_available() { return 0; }
+  # pass install's downloader check on hosts without curl or wget; nothing downloads
+  nvm_has_executable() { [ "$1" = curl ]; }
+  nvm_download() { nvm_err 'unexpected download'; return 1; }
+  nvm_install_binary() {
+    [ "$3" = v24.0.0 ] || return 1
+    make_fake_node v24.0.0 \
+      && command cp "${NVM_DIR}/versions/node/v22.0.0/bin/npm" "${NVM_DIR}/versions/node/v24.0.0/bin/npm"
+  }
+  reset_records
+  NVM_TEST_INSTALLS='test-package@1.0.0'
+  NVM_TEST_LINKS="${TMP_DIR}/linked package"
+  NVM_TEST_FAIL_LINK=''
+  NVM_TEST_NPM_EXIT_CODE=1
+  NVM_TEST_LINK_EXIT_CODE=0
+  try_err nvm install --skip-default-packages --save --alias=fresh --reinstall-packages-from=v20.0.0 v24.0.0
+  [ -x "${NVM_DIR}/versions/node/v24.0.0/bin/npm" ] || die "fresh install: did not install v24.0.0: ${CAPTURED_STDERR}"
+  [ "${CAPTURED_EXIT_CODE}" -ne 0 ] || die 'fresh install: succeeded after npm install failed'
+  case "${CAPTURED_STDERR}" in
+    *'test npm install failed'*) ;;
+    *) die 'fresh install: missing npm failure diagnostic' ;;
+  esac
+  assert_reported install fresh
+  assert_records install fresh
+  [ ! -e .nvmrc ] || die 'fresh install: failed migration wrote .nvmrc'
+  [ ! -e "$(nvm_alias_path)/fresh" ] || die 'fresh install: failed migration created the alias'
+) || die 'fresh install migration failure check failed'
+
+cleanup
+trap - 0

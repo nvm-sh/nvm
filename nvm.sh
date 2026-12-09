@@ -7499,9 +7499,11 @@ nvm() {
       NVM_INSTALLS="${NVM_NPMLIST%% //// *}"
       NVM_LINKS="${NVM_NPMLIST##* //// }"
 
+      local NVM_REINSTALL_EXIT_CODE
+      NVM_REINSTALL_EXIT_CODE=''
       nvm_echo "Reinstalling global packages from ${NVM_VERSION}..."
       if [ -n "${NVM_INSTALLS}" ]; then
-        nvm_echo "${NVM_INSTALLS}" | (nvm_cd_root && command xargs npm install -g --quiet)
+        nvm_echo "${NVM_INSTALLS}" | (nvm_cd_root && command xargs npm install -g --quiet) || NVM_REINSTALL_EXIT_CODE=$?
       else
         nvm_echo "No installed global packages found..."
       fi
@@ -7511,18 +7513,27 @@ nvm() {
         (
           set -f; IFS='
 ' # necessary to turn off variable expansion except for newlines
+          local NVM_LINK_EXIT_CODE
+          NVM_LINK_EXIT_CODE=0
           for LINK in ${NVM_LINKS}; do
             set +f; unset IFS # restore variable expansion
             if [ -n "${LINK}" ]; then
               case "${LINK}" in
                 '/'*) (nvm_cd "${LINK}" && npm link) ;;
                 *) (nvm_cd "$(nvm_npm root -g)/../${LINK}" && npm link)
-              esac
+              esac || NVM_LINK_EXIT_CODE=$?
             fi
           done
+          exit "${NVM_LINK_EXIT_CODE}"
         )
       else
         nvm_echo "No linked global packages found..."
+      fi
+      # Report a package installation failure even if linking succeeds.
+      NVM_REINSTALL_EXIT_CODE="${NVM_REINSTALL_EXIT_CODE:-$?}"
+      if [ "${NVM_REINSTALL_EXIT_CODE}" -ne 0 ]; then
+        nvm_err "Failed reinstalling global packages from ${NVM_VERSION}."
+        return "${NVM_REINSTALL_EXIT_CODE}"
       fi
     ;;
     "clear-cache")
