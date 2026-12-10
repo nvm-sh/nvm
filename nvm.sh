@@ -3481,7 +3481,12 @@ nvm_get_checksum() {
     SHASUMS_URL="${MIRROR}/${3}/SHASUMS.txt"
   fi
 
-  nvm_download -L -s "${SHASUMS_URL}" -o - | command awk -v tarball="${4}.${5}" '{ if (tarball == $2) print $1 }'
+  local SHASUMS
+  SHASUMS="$(nvm_download -L -s "${SHASUMS_URL}" -o -)" || {
+    nvm_err "download from $(nvm_sanitize_url "${SHASUMS_URL}") failed"
+    return 3
+  }
+  nvm_echo "${SHASUMS}" | command awk -v tarball="${4}.${5}" '{ if (tarball == $2) print $1 }'
 }
 
 nvm_get_remote_aliases() {
@@ -4442,8 +4447,13 @@ nvm_download_artifact() {
     return 6
   fi
 
+  # without a checksum, the archive would be rejected after downloading it, and a cached one would be removed
   local CHECKSUM
-  CHECKSUM="$(nvm_get_checksum "${FLAVOR}" "${TYPE}" "${VERSION}" "${SLUG}" "${COMPRESSION}")"
+  CHECKSUM="$(nvm_get_checksum "${FLAVOR}" "${TYPE}" "${VERSION}" "${SLUG}" "${COMPRESSION}")" || return 6
+  if [ -z "${CHECKSUM}" ]; then
+    nvm_err "No checksum available for ${SLUG}.${COMPRESSION}."
+    return 6
+  fi
 
   command mkdir -p "${tmpdir}/files" || {
     nvm_err "creating directory ${tmpdir}/files failed"

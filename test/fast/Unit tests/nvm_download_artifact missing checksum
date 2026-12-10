@@ -1,0 +1,77 @@
+#!/bin/sh
+
+WORK=''
+cleanup() {
+  [ -z "${WORK}" ] || command rm -rf "${WORK}"
+  unset -f nvm_get_mirror nvm_binary_available nvm_get_download_slug nvm_get_artifact_compression nvm_cache_dir nvm_get_checksum_binary nvm_get_checksum_alg nvm_download
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+\. ../../common.sh || die 'could not source common.sh'
+
+unset NVM_OFFLINE
+
+WORK="$(mktemp -d)" || die 'could not create temp dir'
+TEST_SLUG='node-v22.14.0-linux-x64-musl'
+
+nvm_get_mirror() { nvm_echo 'https://example.com'; }
+nvm_binary_available() { return 0; }
+nvm_get_download_slug() { nvm_echo "${TEST_SLUG}"; }
+nvm_get_artifact_compression() { nvm_echo 'tar.xz'; }
+nvm_cache_dir() { nvm_echo "${WORK}/.cache"; }
+nvm_get_checksum_binary() { nvm_echo 'sha256sum'; }
+nvm_get_checksum_alg() { nvm_echo 'sha-256'; }
+
+# the checksum manifest is requested first; any other request is for the archive
+nvm_download() {
+  case "$*" in
+    *SHASUMS256.txt*)
+      [ "${MANIFEST}" != 'unavailable' ] || return 22
+      nvm_echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz'
+    ;;
+    *)
+      nvm_echo "$*" > "${WORK}/archive-requested"
+      return 22
+    ;;
+  esac
+}
+
+# usage: assert_fails_fast <binary|source> <unavailable|unlisted> <expected stderr>
+assert_fails_fast() {
+  MANIFEST="${2}"
+  case "${1}" in
+    binary) TEST_CACHE_DIR="${WORK}/.cache/bin/${TEST_SLUG}" ;;
+    source) TEST_CACHE_DIR="${WORK}/.cache/src/${TEST_SLUG}" ;;
+  esac
+  TEST_TARBALL="${TEST_CACHE_DIR}/${TEST_SLUG}.tar.xz"
+
+  for CACHED in no yes; do
+    CASE="${1}, manifest ${2}, cached: ${CACHED}"
+    command rm -rf "${WORK}/.cache" "${WORK}/archive-requested" || die "${CASE}: could not reset fixture"
+    if [ "${CACHED}" = 'yes' ]; then
+      command mkdir -p "${TEST_CACHE_DIR}" || die "${CASE}: could not create cache dir"
+      nvm_echo 'cached-archive' > "${TEST_TARBALL}" || die "${CASE}: could not seed the cache"
+    fi
+
+    try_err nvm_download_artifact node "${1}" std v22.14.0
+    [ "${CAPTURED_EXIT_CODE}" = '6' ] || die "${CASE}: expected exit code 6, got ${CAPTURED_EXIT_CODE}"
+    [ "${CAPTURED_STDERR}" = "${3}" ] || die "${CASE}: expected stderr >${3}<, got >${CAPTURED_STDERR}<"
+    [ ! -e "${WORK}/archive-requested" ] || die "${CASE}: should not request the archive"
+
+    if [ "${CACHED}" = 'yes' ]; then
+      [ "$(command cat "${TEST_TARBALL}")" = 'cached-archive' ] || die "${CASE}: should keep the cached archive"
+    else
+      [ ! -e "${WORK}/.cache" ] || die "${CASE}: should not create cache directories"
+    fi
+  done
+}
+
+for KIND in binary source; do
+  assert_fails_fast "${KIND}" unavailable 'download from https://example.com/v22.14.0/SHASUMS256.txt failed'
+  assert_fails_fast "${KIND}" unlisted "No checksum available for ${TEST_SLUG}.tar.xz."
+done

@@ -1,0 +1,52 @@
+#!/bin/sh
+
+cleanup() {
+  unset -f nvm_download nvm_get_checksum_alg nvm_get_mirror
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm_get_mirror() { nvm_echo 'https://user:secret@example.com'; }
+nvm_get_checksum_alg() { nvm_echo 'sha-256'; }
+
+LISTED_SUM='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+
+assert_download_failure() {
+  try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+  [ "${CAPTURED_EXIT_CODE}" = '3' ] || die "${1}: expected exit code 3, got ${CAPTURED_EXIT_CODE}"
+  [ -z "${CAPTURED_STDOUT}" ] || die "${1}: expected empty stdout, got >${CAPTURED_STDOUT}<"
+
+  try_err nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+  case "${CAPTURED_STDERR}" in
+    *secret*) die "${1}: stderr leaks the mirror's credentials: >${CAPTURED_STDERR}<" ;;
+    'download from '*'example.com/v22.14.0/SHASUMS256.txt failed') ;;
+    *) die "${1}: unexpected stderr >${CAPTURED_STDERR}<" ;;
+  esac
+}
+
+nvm_download() { return 22; }
+assert_download_failure 'download failure'
+
+# a listed checksum can not be trusted when the download was cut short
+nvm_download() {
+  nvm_echo "${LISTED_SUM}  node-v22.14.0-linux-x64.tar.xz"
+  return 22
+}
+assert_download_failure 'partial download failure'
+
+nvm_download() {
+  nvm_echo "${LISTED_SUM}  node-v22.14.0-linux-x64.tar.xz"
+}
+try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+[ "${CAPTURED_EXIT_CODE}" = '0' ] || die "listed archive: expected exit code 0, got ${CAPTURED_EXIT_CODE}"
+[ "${CAPTURED_STDOUT}" = "${LISTED_SUM}" ] || die "listed archive: unexpected checksum >${CAPTURED_STDOUT}<"
+
+try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64-musl tar.xz
+[ "${CAPTURED_EXIT_CODE}" = '0' ] || die "unlisted archive: expected exit code 0, got ${CAPTURED_EXIT_CODE}"
+[ -z "${CAPTURED_STDOUT}" ] || die "unlisted archive: expected empty stdout, got >${CAPTURED_STDOUT}<"
