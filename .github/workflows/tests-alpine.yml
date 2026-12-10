@@ -145,9 +145,10 @@ jobs:
       contents: read
 
     # Regression lock, same-era diagonal only: modern musl node needs a newer
-    # libstdc++ than old Alpine ships, and arm64-musl exists only from
-    # v20.20.1/v22.21.1/v24.9.0 (built on modern Alpine), so arm64 pins modern Alpine.
-    name: 'musl-binary ${{ matrix.arch }} (alpine ${{ matrix.alpine }}, node ${{ matrix.node }})'
+    # libstdc++ than old Alpine ships. Official nodejs.org linux-x64-musl exists
+    # from v24.20.0/v26.8.0, and arm64-musl exists only on unofficial-builds from
+    # v20.20.1/v22.21.1/v24.9.0 (built on modern Alpine), so those pin modern Alpine.
+    name: "musl-binary ${{ matrix.arch }} (alpine ${{ matrix.alpine }}, node ${{ matrix.node }}${{ matrix.official && ', official' || '' }})"
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # a passing run takes under a minute
     timeout-minutes: 10
@@ -164,6 +165,7 @@ jobs:
           - { arch: x64, alpine: '3.18', node: v18.20.4 }
           - { arch: x64, alpine: '3.20', node: v20.18.1 }
           - { arch: x64, alpine: '3', node: v22.12.0 }
+          - { arch: x64, alpine: '3', node: v24.20.0, official: true }
           - { arch: arm64, alpine: '3.20', node: v20.20.1 }
           - { arch: arm64, alpine: '3', node: v22.21.1 }
           - { arch: arm64, alpine: '3', node: v24.9.0 }
@@ -175,6 +177,7 @@ jobs:
           allowed-endpoints:
             github.com:443
             registry.npmjs.org:443
+            nodejs.org:443
             unofficial-builds.nodejs.org:443
             dl-cdn.alpinelinux.org:443
             dl-cdn.alpinelinux.org:80
@@ -208,13 +211,14 @@ jobs:
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e "NODE_VERSION=${{ matrix.node }}" \
+            -e "OFFICIAL_MIRROR=${{ matrix.official || '' }}" \
             -e "TERM=xterm-256color" \
             mirror.gcr.io/library/alpine:${{ matrix.alpine }} \
             sh -c '
               set -ex
               cat /etc/alpine-release; uname -m
-              # libstdc++/libgcc are load-bearing: the unofficial musl node
-              # binary dynamically links them. No build toolchain: -b forbids
+              # libstdc++/libgcc are load-bearing: the musl node binary
+              # dynamically links them. No build toolchain: -b forbids
               # the source fallback, so a missing binary is a hard failure.
               for i in 1 2 3 4 5; do
                 apk add --no-cache \
@@ -224,8 +228,12 @@ jobs:
               done
               export NVM_DIR=/workspace
               unset NVM_BIN NVM_INC NVM_CD_FLAGS
-              # The default nodejs.org mirror serves no -musl artifacts; this one does.
-              export NVM_NODEJS_ORG_MIRROR=https://unofficial-builds.nodejs.org/download/release
+              # nodejs.org publishes official linux-x64-musl binaries for recent
+              # releases (v24.20.0+, v26.8.0+); older versions and arm64-musl
+              # come from unofficial-builds.
+              if [ "${OFFICIAL_MIRROR}" != "true" ]; then
+                export NVM_NODEJS_ORG_MIRROR=https://unofficial-builds.nodejs.org/download/release
+              fi
               . /workspace/nvm.sh --no-use
               nvm install -b --skip-default-packages "$NODE_VERSION"
               nvm use "$NODE_VERSION"
