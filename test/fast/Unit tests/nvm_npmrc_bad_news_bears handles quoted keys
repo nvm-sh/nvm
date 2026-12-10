@@ -1,0 +1,33 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+NPMRC="${TEST_DIR}/test.npmrc"
+
+check_key() {
+  printf '%s\n' "$1" > "${NPMRC}" || die 'could not write npmrc fixture'
+  try nvm_npmrc_bad_news_bears "${NPMRC}"
+  [ "${CAPTURED_EXIT_CODE}" = "$2" ] || die ">$1<: expected status $2, got ${CAPTURED_EXIT_CODE}"
+}
+
+check_key '"prefix"=x' 0
+check_key "'prefix'=x" 0
+check_key '"globalconfig"=x' 0
+check_key "'globalconfig'=x" 0
+check_key '  "prefix" = x' 0
+
+# npm does not trim inside the quotes, or unquote mismatched ones
+check_key '" prefix"=x' 1
+check_key "\"prefix'=x" 1
+check_key '"prefixfoo"=x' 1
+check_key '"prefix x"=x' 1

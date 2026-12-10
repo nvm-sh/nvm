@@ -4916,8 +4916,9 @@ nvm_npmrc_bad_news_bears() {
       esac
       NVM_NPMRC_KEY="${NVM_NPMRC_KEY#"${NVM_NPMRC_KEY%%[![:space:]]*}"}"
       NVM_NPMRC_KEY="${NVM_NPMRC_KEY%"${NVM_NPMRC_KEY##*[![:space:]]}"}"
+      # npm also unquotes a quoted key
       case "${NVM_NPMRC_KEY}" in
-        prefix | globalconfig)
+        prefix | globalconfig | '"prefix"' | '"globalconfig"' | "'prefix'" | "'globalconfig'")
           return 0
         ;;
       esac
