@@ -24,6 +24,9 @@ export PATH=".:${PATH}"
 # `nvm_get_os` reads `/etc/os-release` where it is available; this test drives
 # the OS through the mocked `uname`, so point it at a file that does not exist
 export NVM_OS_RELEASE="${MOCKS_DIR}/nonexistent-os-release"
+# `nvm_get_arch` checks `/etc/alpine-release` to append `-musl`; point it at a
+# nonexistent file so these non-Alpine assertions hold on Alpine hosts too
+export NVM_ALPINE_RELEASE="${MOCKS_DIR}/nonexistent-alpine-release"
 
 # Setups mock binaries for a given OS and arch that mimic
 # the output of the real binaries used by nvm_get_arch to guess

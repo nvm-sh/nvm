@@ -1,0 +1,59 @@
+#!/bin/sh
+
+WORK=''
+ORIG_NVM_DIR="${NVM_DIR-}"
+cleanup() {
+  if [ -n "${ORIG_NVM_DIR}" ]; then NVM_DIR="${ORIG_NVM_DIR}"; export NVM_DIR; else unset NVM_DIR; fi
+  unset NVM_TEST_CONFIGURE_LOG
+  [ -z "${WORK}" ] || command rm -rf "${WORK}"
+  unset -f nvm_get_os nvm_get_arch nvm_download_artifact nvm_extract_tarball nvm_version_path make
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+WORK="$(mktemp -d)" || die 'could not create temp dir'
+NVM_DIR="${WORK}/nvm"
+export NVM_DIR
+command mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+TEST_ARCH='armv7l-musl'
+FAKE_TARBALL="$(nvm_cache_dir)/src/node-v22.14.0/node-v22.14.0.tar.xz"
+command mkdir -p "$(dirname "${FAKE_TARBALL}")" || die 'could not create cache src dir'
+nvm_echo 'tarball' > "${FAKE_TARBALL}" || die 'could not seed tarball'
+NVM_TEST_CONFIGURE_LOG="${WORK}/configure-args"
+export NVM_TEST_CONFIGURE_LOG
+
+nvm_get_os() { nvm_echo 'linux'; }
+nvm_get_arch() { nvm_echo "${TEST_ARCH}"; }
+nvm_download_artifact() { nvm_echo "${FAKE_TARBALL}"; }
+nvm_version_path() { nvm_echo "${WORK}/install/$1"; }
+make() { return 0; }
+nvm_extract_tarball() {
+  local TARGET_DIR
+  TARGET_DIR="$4"
+  command mkdir -p "${TARGET_DIR}" || return 1
+  {
+    nvm_echo '#!/bin/sh'
+    nvm_echo 'printf '\''%s\n'\'' "$*" > "${NVM_TEST_CONFIGURE_LOG}"'
+  } > "${TARGET_DIR}/configure" || return 1
+  command chmod +x "${TARGET_DIR}/configure" || return 1
+}
+
+# On Alpine ARMv6/ARMv7, nvm_install_source must pass --without-snapshot to ./configure.
+for TEST_ARCH in armv6l-musl armv7l-musl; do
+  command rm -f "${WORK}/configure-args" || die 'could not reset configure-args'
+  nvm_install_source node std v22.14.0 1 '' >/dev/null 2>&1 || die "${TEST_ARCH}: nvm_install_source failed"
+  ARGS="$(command cat "${WORK}/configure-args")"
+  EXPECTED="--prefix=${WORK}/install/v22.14.0 --without-snapshot"
+  [ "${ARGS}" = "${EXPECTED}" ] || die "${TEST_ARCH}: expected configure args >${EXPECTED}<, got >${ARGS}<"
+
+  command rm -f "${WORK}/configure-args" || die 'could not reset configure-args'
+  nvm_install_source node std v22.14.0 1 '--shared-zlib' >/dev/null 2>&1 || die "${TEST_ARCH} extra args: nvm_install_source failed"
+  ARGS="$(command cat "${WORK}/configure-args")"
+  EXPECTED="--prefix=${WORK}/install/v22.14.0 --without-snapshot --shared-zlib"
+  [ "${ARGS}" = "${EXPECTED}" ] || die "${TEST_ARCH} extra args: expected configure args >${EXPECTED}<, got >${ARGS}<"
+done

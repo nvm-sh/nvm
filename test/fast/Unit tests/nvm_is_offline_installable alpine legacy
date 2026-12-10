@@ -1,0 +1,55 @@
+#!/bin/sh
+
+WORK=''
+ORIG_NVM_DIR="${NVM_DIR-}"
+cleanup() {
+  if [ -n "${ORIG_NVM_DIR}" ]; then NVM_DIR="${ORIG_NVM_DIR}"; export NVM_DIR; else unset NVM_DIR; fi
+  [ -z "${WORK}" ] || command rm -rf "${WORK}"
+  unset -f nvm_get_os nvm_get_arch
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+WORK="$(mktemp -d)" || die 'could not create temp dir'
+NVM_DIR="${WORK}/nvm"
+export NVM_DIR
+command mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+nvm_get_os() { nvm_echo 'linux'; }
+nvm_get_arch() { nvm_echo 'ppc64le-musl'; }
+
+COMP_22="$(nvm_get_artifact_compression v22.14.0)"
+command mkdir -p "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le" || die 'could not seed legacy dir'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/node-v22.14.0-linux-ppc64le.${COMP_22}" || die 'could not seed legacy archive'
+
+# Built-in installs (4th arg unset) must reject unsuffixed legacy glibc cache on Alpine.
+! nvm_is_offline_installable v22.14.0 0 1 || die 'built-in install must not accept legacy unsuffixed cache'
+
+# Hook mode accepts both .tar.xz and .tar.gz legacy archives regardless of host xz support.
+command mkdir -p "$(nvm_cache_dir)/bin/node-v22.13.0-linux-ppc64le" || die 'could not seed legacy tar.gz dir'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.13.0-linux-ppc64le/node-v22.13.0-linux-ppc64le.tar.gz" || die 'could not seed legacy tar.gz archive'
+nvm_is_offline_installable v22.13.0 0 1 'legacy-only' || die 'legacy-only mode should accept readable legacy .tar.gz archive'
+
+# legacy-only mode ignores musl-only archives and ordinary source archives so
+# Pass 1 never mistakes them for legacy caches.
+command mkdir -p \
+  "$(nvm_cache_dir)/bin/node-v22.15.0-linux-ppc64le-musl" \
+  "$(nvm_cache_dir)/src/node-v22.11.0" || die 'could not seed musl/src dirs'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.15.0-linux-ppc64le-musl/node-v22.15.0-linux-ppc64le-musl.${COMP_22}" || die 'could not seed musl archive'
+nvm_echo placeholder > "$(nvm_cache_dir)/src/node-v22.11.0/node-v22.11.0.${COMP_22}" || die 'could not seed src archive'
+! nvm_is_offline_installable v22.15.0 0 1 'legacy-only' || die 'legacy-only mode must not accept musl-only archive'
+! nvm_is_offline_installable v22.11.0 0 0 'legacy-only' || die 'legacy-only mode must not accept ordinary source archive'
+nvm_is_offline_installable v22.15.0 0 1 1 || die 'hook mode should accept musl archive when not legacy-only'
+# and rejects it when skip_binary=1 (-s) or when the file is unreadable.
+nvm_is_offline_installable v22.14.0 0 1 1 || die 'hook mode should accept readable legacy archive'
+! nvm_is_offline_installable v22.14.0 1 1 1 || die 'hook mode with -s must skip legacy binary archive'
+
+if [ "$(command id -u)" != '0' ]; then
+  command chmod 000 "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/node-v22.14.0-linux-ppc64le.${COMP_22}" || die 'could not chmod 000 legacy archive'
+  ! nvm_is_offline_installable v22.14.0 0 1 1 || die 'hook mode must reject unreadable legacy archive'
+  command chmod 600 "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/node-v22.14.0-linux-ppc64le.${COMP_22}" || :
+fi

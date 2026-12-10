@@ -1,0 +1,178 @@
+#!/bin/sh
+
+WORK=''
+ORIG_NVM_DIR="${NVM_DIR-}"
+cleanup() {
+  if [ -n "${ORIG_NVM_DIR}" ]; then NVM_DIR="${ORIG_NVM_DIR}"; export NVM_DIR; else unset NVM_DIR; fi
+  [ -z "${WORK}" ] || command rm -rf "${WORK}"
+  unset -f nvm_get_os nvm_get_arch nvm_has_system_node nvm_has_system_iojs
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+WORK="$(mktemp -d)" || die 'could not create temp dir'
+NVM_DIR="${WORK}/nvm"
+export NVM_DIR
+unset NVM_INSTALL_THIRD_PARTY_HOOK NVM_ONLY NVM_ONLY_SELECTED
+command mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+TEST_ARCH='ppc64le-musl'
+nvm_get_os() { nvm_echo 'linux'; }
+nvm_get_arch() { nvm_echo "${TEST_ARCH}"; }
+nvm_has_system_node() { return 1; }
+nvm_has_system_iojs() { return 1; }
+
+COMP_22="$(nvm_get_artifact_compression v22.12.0)"
+
+# Case 1: without a hook, `-s` skips newer binary-only v22.12.0 for installable v22.11.0 source;
+# with a third-party hook, source/legacy caches are preferred over newly suffixed musl binaries,
+# while still falling back to musl binaries when no legacy/source cache matches.
+command rm -rf "$(nvm_cache_dir)" || die 'could not reset cache dir'
+command mkdir -p \
+  "$(nvm_cache_dir)/bin/node-v22.12.0-linux-ppc64le-musl" \
+  "$(nvm_cache_dir)/src/node-v22.11.0" || die 'could not seed mixed cache dirs'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.12.0-linux-ppc64le-musl/node-v22.12.0-linux-ppc64le-musl.${COMP_22}" || die 'could not seed v22.12.0 binary'
+nvm_echo placeholder > "$(nvm_cache_dir)/src/node-v22.11.0/node-v22.11.0.${COMP_22}" || die 'could not seed v22.11.0 source'
+
+ACTUAL="$(nvm_offline_version '22' '' 1 0)" || die 'case 1-builtin: -s failed'
+[ "${ACTUAL}" = 'v22.11.0' ] || die "case 1-builtin (-s skips newer binary-only): expected >v22.11.0<, got >${ACTUAL}<"
+
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '' 1 0)" || die 'case 1-hook: hook -s failed'
+[ "${ACTUAL}" = 'v22.11.0' ] || die "case 1-hook (hook -s prefers source over musl binary): expected >v22.11.0<, got >${ACTUAL}<"
+
+# With neither -s nor -b and no legacy archive cached, hook selects the newer musl binary
+# (v22.12.0) over an older source-only version (v22.11.0) in both --min and non---min paths.
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '' 0 0)" || die 'case 1-hook-default: hook default failed'
+[ "${ACTUAL}" = 'v22.12.0' ] || die "case 1-hook-default (newer musl binary beats older source): expected >v22.12.0<, got >${ACTUAL}<"
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '22.0.0' 0 0)" || die 'case 1-hook-default-min: hook --min default failed'
+[ "${ACTUAL}" = 'v22.12.0' ] || die "case 1-hook-default-min (newer musl binary beats older source with --min): expected >v22.12.0<, got >${ACTUAL}<"
+
+# When legacy linux-ppc64le (v22.14.0) coexists with newer linux-ppc64le-musl (v22.15.0),
+# hooks prefer the legacy cache in both --min and non---min paths.
+command rm -rf "$(nvm_cache_dir)" || die 'could not reset cache dir'
+command mkdir -p \
+  "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le" \
+  "$(nvm_cache_dir)/bin/node-v22.15.0-linux-ppc64le-musl" || die 'could not seed legacy+musl cache dirs'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/node-v22.14.0-linux-ppc64le.${COMP_22}" || die 'could not seed v22.14.0 legacy archive'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.15.0-linux-ppc64le-musl/node-v22.15.0-linux-ppc64le-musl.${COMP_22}" || die 'could not seed v22.15.0 musl archive'
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '' 0 1)" || die 'case 1b-hook: legacy vs musl failed'
+[ "${ACTUAL}" = 'v22.14.0' ] || die "case 1b-hook (prefers legacy over newer musl): expected >v22.14.0<, got >${ACTUAL}<"
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '22.0.0' 0 1)" || die 'case 1b-hook-min: legacy vs musl --min failed'
+[ "${ACTUAL}" = 'v22.14.0' ] || die "case 1b-hook-min (prefers legacy over newer musl with --min): expected >v22.14.0<, got >${ACTUAL}<"
+
+# An empty legacy v22.14.0 dir (even paired with a v22.14.0 musl archive) must NOT
+# beat a newer installable musl archive v22.15.0 in either --min or non---min paths.
+command rm -f "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/node-v22.14.0-linux-ppc64le.${COMP_22}" || die 'could not empty v22.14.0 legacy dir'
+command mkdir -p "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le-musl" || die 'could not seed v22.14.0 musl dir'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le-musl/node-v22.14.0-linux-ppc64le-musl.${COMP_22}" || die 'could not seed v22.14.0 musl archive'
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '' 0 1)" || die 'case 1c-hook: empty legacy vs musl failed'
+[ "${ACTUAL}" = 'v22.15.0' ] || die "case 1c-hook (empty legacy does not beat v22.15.0 musl): expected >v22.15.0<, got >${ACTUAL}<"
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '22.0.0' 0 1)" || die 'case 1c-hook-min: empty legacy vs musl --min failed'
+[ "${ACTUAL}" = 'v22.15.0' ] || die "case 1c-hook-min (empty legacy + v22.14.0 musl does not beat v22.15.0 musl): expected >v22.15.0<, got >${ACTUAL}<"
+
+# Legacy .tar.gz archive (v22.14.0) beats newer musl .tar.xz (v22.15.0) for hooks even when xz is installed.
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/node-v22.14.0-linux-ppc64le.tar.gz" || die 'could not seed v22.14.0 legacy tar.gz'
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '' 0 1)" || die 'case 1d-hook: legacy tar.gz vs musl failed'
+[ "${ACTUAL}" = 'v22.14.0' ] || die "case 1d-hook (legacy tar.gz beats newer musl): expected >v22.14.0<, got >${ACTUAL}<"
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '22.0.0' 0 1)" || die 'case 1d-hook-min: legacy tar.gz vs musl --min failed'
+[ "${ACTUAL}" = 'v22.14.0' ] || die "case 1d-hook-min (legacy tar.gz beats newer musl with --min): expected >v22.14.0<, got >${ACTUAL}<"
+
+# When an older legacy binary (v22.14.0) coexists with a newer source archive (v22.15.0)
+# and no musl binary, default mode prefers newer source while -b selects the legacy binary.
+command rm -rf "$(nvm_cache_dir)" || die 'could not reset cache dir'
+command mkdir -p \
+  "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le" \
+  "$(nvm_cache_dir)/src/node-v22.15.0" || die 'could not seed legacy+newer-src dirs'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/node-v22.14.0-linux-ppc64le.${COMP_22}" || die 'could not seed v22.14.0 legacy bin'
+nvm_echo placeholder > "$(nvm_cache_dir)/src/node-v22.15.0/node-v22.15.0.${COMP_22}" || die 'could not seed v22.15.0 newer src'
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '' 0 0)" || die 'case 1e-default: legacy vs newer src failed'
+[ "${ACTUAL}" = 'v22.15.0' ] || die "case 1e-default (newer src beats older legacy): expected >v22.15.0<, got >${ACTUAL}<"
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '22.0.0' 0 0)" || die 'case 1e-default-min: legacy vs newer src --min failed'
+[ "${ACTUAL}" = 'v22.15.0' ] || die "case 1e-default-min (newer src beats older legacy with --min): expected >v22.15.0<, got >${ACTUAL}<"
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '' 0 1)" || die 'case 1e-b: -b selects legacy over newer src failed'
+[ "${ACTUAL}" = 'v22.14.0' ] || die "case 1e-b (-b selects legacy binary): expected >v22.14.0<, got >${ACTUAL}<"
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '22.0.0' 0 1)" || die 'case 1e-b-min: -b --min selects legacy failed'
+[ "${ACTUAL}" = 'v22.14.0' ] || die "case 1e-b-min (-b --min selects legacy binary): expected >v22.14.0<, got >${ACTUAL}<"
+
+# Same comparison works for io.js and same-release alphas (with and without --min).
+command rm -rf "$(nvm_cache_dir)" || die 'could not reset cache dir'
+COMP_IOJS="$(nvm_get_artifact_compression v3.3.1)"
+command mkdir -p \
+  "$(nvm_cache_dir)/bin/iojs-v3.2.0-linux-ppc64le" \
+  "$(nvm_cache_dir)/src/iojs-v3.3.1" || die 'could not seed iojs legacy+src dirs'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/iojs-v3.2.0-linux-ppc64le/iojs-v3.2.0-linux-ppc64le.${COMP_IOJS}" || die 'could not seed iojs-v3.2.0 legacy bin'
+nvm_echo placeholder > "$(nvm_cache_dir)/src/iojs-v3.3.1/iojs-v3.3.1.${COMP_IOJS}" || die 'could not seed iojs-v3.3.1 src'
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version 'iojs-v3' '' 0 0)" || die 'case 1f-iojs: iojs legacy vs newer src failed'
+[ "${ACTUAL}" = 'iojs-v3.3.1' ] || die "case 1f-iojs (newer iojs src beats older legacy): expected >iojs-v3.3.1<, got >${ACTUAL}<"
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version 'iojs-v3' '3.0.0' 0 0)" || die 'case 1f-iojs-min: iojs legacy vs newer src --min failed'
+[ "${ACTUAL}" = 'iojs-v3.3.1' ] || die "case 1f-iojs-min (newer iojs src beats older legacy with --min): expected >iojs-v3.3.1<, got >${ACTUAL}<"
+
+command rm -rf "$(nvm_cache_dir)" || die 'could not reset cache dir'
+COMP_ALPHA="$(nvm_get_artifact_compression v27.0.0-alpha.0.2.0)"
+command mkdir -p \
+  "$(nvm_cache_dir)/bin/node-v27.0.0-alpha.0.1.0-linux-ppc64le" \
+  "$(nvm_cache_dir)/src/node-v27.0.0-alpha.0.2.0" || die 'could not seed alpha legacy+src dirs'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v27.0.0-alpha.0.1.0-linux-ppc64le/node-v27.0.0-alpha.0.1.0-linux-ppc64le.${COMP_ALPHA}" || die 'could not seed alpha 0.1.0 legacy bin'
+nvm_echo placeholder > "$(nvm_cache_dir)/src/node-v27.0.0-alpha.0.2.0/node-v27.0.0-alpha.0.2.0.${COMP_ALPHA}" || die 'could not seed alpha 0.2.0 src'
+ACTUAL="$(NVM_ONLY=alpha NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '27' '' 0 0)" || die 'case 1g-alpha: alpha legacy vs newer src failed'
+[ "${ACTUAL}" = 'v27.0.0-alpha.0.2.0' ] || die "case 1g-alpha (newer alpha src beats older legacy): expected >v27.0.0-alpha.0.2.0<, got >${ACTUAL}<"
+ACTUAL="$(NVM_ONLY=alpha NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '27' '27' 0 0)" || die 'case 1g-alpha-min: alpha legacy vs newer src --min failed'
+[ "${ACTUAL}" = 'v27.0.0-alpha.0.2.0' ] || die "case 1g-alpha-min (newer alpha src beats older legacy with --min): expected >v27.0.0-alpha.0.2.0<, got >${ACTUAL}<"
+
+# Case 2: without a hook, when only a binary cache exists and `-s` is requested,
+# keep returning v22.12.0 so nvm install reports the missing source archive rather than "not found".
+command rm -rf "$(nvm_cache_dir)" || die 'could not reset cache dir'
+command mkdir -p "$(nvm_cache_dir)/bin/node-v22.12.0-linux-ppc64le-musl" || die 'could not seed binary-only dir'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.12.0-linux-ppc64le-musl/node-v22.12.0-linux-ppc64le-musl.${COMP_22}" || die 'could not seed binary-only archive'
+
+ACTUAL="$(nvm_offline_version '22' '' 1 0)" || die 'case 2: binary-only -s diagnostic fallback failed'
+[ "${ACTUAL}" = 'v22.12.0' ] || die "case 2 (binary-only -s diagnostic fallback): expected >v22.12.0<, got >${ACTUAL}<"
+
+# Case 3: legacy unsuffixed linux-ppc64le cache is recognized ONLY for third-party
+# hooks (both with and without --min), never for built-in installs.
+command rm -rf "$(nvm_cache_dir)" || die 'could not reset cache dir'
+command mkdir -p "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le" || die 'could not seed legacy ppc64le dir'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/node-v22.14.0-linux-ppc64le.${COMP_22}" || die 'could not seed legacy ppc64le archive'
+
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '' 1 0)" || die 'case 3-hook: legacy hook -s failed'
+[ "${ACTUAL}" = 'v22.14.0' ] || die "case 3-hook (legacy cache with hook -s): expected >v22.14.0<, got >${ACTUAL}<"
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '22.0.0' 1 0)" || die 'case 3-hook-min: legacy hook --min -s failed'
+[ "${ACTUAL}" = 'v22.14.0' ] || die "case 3-hook-min (legacy cache with hook --min -s): expected >v22.14.0<, got >${ACTUAL}<"
+# With a below-min installed version v22.11.0 and legacy cached archive v22.14.0,
+# hook `-b --min=22.13 22` must pick v22.14.0 rather than falling back to v22.11.0.
+command mkdir -p "${NVM_DIR}/versions/node/v22.11.0/bin" || die 'could not seed installed v22.11.0'
+nvm_echo '#!/bin/sh' > "${NVM_DIR}/versions/node/v22.11.0/bin/node" || die 'could not seed v22.11.0 node'
+command chmod +x "${NVM_DIR}/versions/node/v22.11.0/bin/node" || die 'could not chmod v22.11.0 node'
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '22.13' 0 1)" || die 'case 3-hook-min-installed: legacy hook -b --min failed'
+[ "${ACTUAL}" = 'v22.14.0' ] || die "case 3-hook-min-installed (legacy archive beats below-min installed): expected >v22.14.0<, got >${ACTUAL}<"
+command rm -rf "${NVM_DIR}/versions" || die 'could not clean installed versions'
+if nvm_offline_version '22' '' 0 0 >/dev/null 2>&1; then
+  die 'case 3-builtin: built-in install must not accept unsuffixed glibc cache on Alpine'
+fi
+
+# Case 4: legacy arm-pi archive on Alpine ARMv7 is recognized for hooks (with and without --min),
+# but never for built-in installs.
+TEST_ARCH='armv7l-musl'
+command rm -rf "$(nvm_cache_dir)" || die 'could not reset cache dir'
+COMP_12="$(nvm_get_artifact_compression v0.12.18)"
+command mkdir -p "$(nvm_cache_dir)/bin/node-v0.12.18-linux-arm-pi" || die 'could not seed legacy arm-pi dir'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v0.12.18-linux-arm-pi/node-v0.12.18-linux-arm-pi.${COMP_12}" || die 'could not seed legacy arm-pi archive'
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '0.12' '' 0 1)" || die 'case 4-hook: legacy arm-pi hook failed'
+[ "${ACTUAL}" = 'v0.12.18' ] || die "case 4-hook (legacy arm-pi without --min): expected >v0.12.18<, got >${ACTUAL}<"
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '0.12' '0.12.10' 0 1)" || die 'case 4-hook-min: legacy arm-pi hook --min failed'
+[ "${ACTUAL}" = 'v0.12.18' ] || die "case 4-hook-min (legacy arm-pi with --min): expected >v0.12.18<, got >${ACTUAL}<"
+# With -s and a source archive for v0.12.17 alongside legacy arm-pi v0.12.18,
+# hook without --min prefers v0.12.17 source.
+COMP_17="$(nvm_get_artifact_compression v0.12.17)"
+command mkdir -p "$(nvm_cache_dir)/src/node-v0.12.17" || die 'could not seed v0.12.17 src dir'
+nvm_echo placeholder > "$(nvm_cache_dir)/src/node-v0.12.17/node-v0.12.17.${COMP_17}" || die 'could not seed v0.12.17 src archive'
+ACTUAL="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '0.12' '' 1 0)" || die 'case 4-hook-src: legacy arm-pi hook -s failed'
+[ "${ACTUAL}" = 'v0.12.17' ] || die "case 4-hook-src (hook -s prefers source over legacy arm-pi): expected >v0.12.17<, got >${ACTUAL}<"
+command rm -rf "$(nvm_cache_dir)/src/node-v0.12.17" || die 'could not clean v0.12.17 src'
+if nvm_offline_version '0.12' '' 0 1 >/dev/null 2>&1; then
+  die 'case 4-builtin: built-in install must not accept unsuffixed arm-pi cache on Alpine'
+fi
