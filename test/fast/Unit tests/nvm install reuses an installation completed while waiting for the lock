@@ -1,0 +1,81 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+HOME="${TEST_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}" "${HOME}" || die 'could not create test directories'
+unset NVM_INSTALL_THIRD_PARTY_HOOK NVM_ONLY NVM_ONLY_SELECTED
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+VERSION_PATH="${NVM_DIR}/versions/node/v24.0.0"
+RECORDS="${TEST_DIR}/records"
+
+nvm_ls_remote() { [ "$1" = v24.0.0 ] && nvm_echo v24.0.0; }
+nvm_ls_remote_iojs() { nvm_echo 'N/A'; return 3; }
+nvm_binary_available() { return 0; }
+# pass install's downloader check on hosts without curl or wget; nothing downloads
+nvm_has_executable() { [ "$1" = curl ]; }
+nvm_download() { nvm_err 'unexpected download'; return 1; }
+# the fake node has no npm
+nvm_install_npm_if_needed() { return 0; }
+nvm_print_npm_version() { :; }
+nvm_install_binary() { echo binary >> "${RECORDS}"; make_fake_node v24.0.0; }
+nvm_install_source() { echo source >> "${RECORDS}"; make_fake_node v24.0.0; }
+
+# Another install of the version completes while this one waits for the lock.
+nvm_acquire_install_lock() {
+  make_fake_node v24.0.0 || return
+  mkdir -p "${VERSION_PATH}/lib" || return
+  echo 'global package' > "${VERSION_PATH}/lib/keep"
+}
+
+reset_install() {
+  nvm deactivate --silent >/dev/null 2>&1
+  command rm -rf "${VERSION_PATH}" "${RECORDS}" || die 'could not reset the installation'
+  : > "${RECORDS}" || die 'could not reset the records'
+}
+
+check_reused() {
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || die "$1: exit code ${CAPTURED_EXIT_CODE}: ${CAPTURED_STDERR}"
+  [ ! -s "${RECORDS}" ] || die "$1: installed again: $(cat "${RECORDS}")"
+  [ -f "${VERSION_PATH}/lib/keep" ] || die "$1: replaced the completed installation"
+  case "${CAPTURED_STDERR}" in
+    *'v24.0.0 is already installed.'*) ;;
+    *) die "$1: missing already-installed message: ${CAPTURED_STDERR}" ;;
+  esac
+}
+
+reset_install
+try_err nvm install v24.0.0
+check_reused binary
+
+reset_install
+try_err nvm install -s v24.0.0
+check_reused source
+
+# An invalid installation is still replaced, and reported only once.
+nvm_acquire_install_lock() { :; }
+reset_install
+mkdir -p "${VERSION_PATH}/bin" || die 'could not create the invalid installation'
+: > "${VERSION_PATH}/bin/node" || die 'could not create the empty node'
+chmod +x "${VERSION_PATH}/bin/node" || die 'could not make the empty node executable'
+try_err nvm install v24.0.0
+[ "${CAPTURED_EXIT_CODE}" = 0 ] || die "invalid: exit code ${CAPTURED_EXIT_CODE}: ${CAPTURED_STDERR}"
+[ "$(cat "${RECORDS}")" = binary ] || die "invalid: did not install the binary: $(cat "${RECORDS}")"
+case "${CAPTURED_STDERR}" in
+  *'already installed'*) die "invalid: reused an invalid installation: ${CAPTURED_STDERR}" ;;
+  *'missing or empty'*'missing or empty'*) die "invalid: repeated the validation error: ${CAPTURED_STDERR}" ;;
+  *'missing or empty'*) ;;
+  *) die "invalid: missing the validation error: ${CAPTURED_STDERR}" ;;
+esac
