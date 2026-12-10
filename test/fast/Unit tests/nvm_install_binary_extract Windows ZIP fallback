@@ -1,0 +1,124 @@
+#!/bin/sh
+
+die () { echo "$@"; exit 1; }
+TEST_DIR=''
+cleanup () { [ -z "${TEST_DIR}" ] || rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TEST_DIR}/nvm"
+SYSTEMROOT='C:\Windows'
+ARCHIVE="${TEST_DIR}/archive path.zip"
+EXTRACT_DIR="${TEST_DIR}/extract path"
+WINDOWS_TAR="${TEST_DIR}/Windows/System32/tar.exe"
+SYSNATIVE_TAR="${TEST_DIR}/Windows/Sysnative/tar.exe"
+TAR_FIXTURE="${TEST_DIR}/tar-fixture"
+BIN_DIR="${TEST_DIR}/bin"
+mkdir -p "${BIN_DIR}" "$(dirname "${WINDOWS_TAR}")" "$(dirname "${SYSNATIVE_TAR}")" || die 'could not create fixture directories'
+export TEST_DIR NVM_DIR SYSTEMROOT ARCHIVE EXTRACT_DIR
+UNZIP_FAIL=0
+TAR_FAIL=0
+export UNZIP_FAIL TAR_FAIL
+
+# Simulate tool availability independently of the host's PATH.
+nvm_has_executable() { [ "$1" = unzip ] && [ "${HAVE_UNZIP}" = 1 ]; }
+
+cat > "${BIN_DIR}/cygpath" <<'EOF' || die 'could not write cygpath fixture'
+#!/bin/sh
+case "$1" in
+  -u)
+    [ "$2" = "${SYSTEMROOT}" ] || exit 1
+    printf '%s\n' "${TEST_DIR}/Windows"
+  ;;
+  *) exit 1 ;;
+esac
+EOF
+
+cat > "${TAR_FIXTURE}" <<'EOF' || die 'could not write tar fixture'
+#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = -xf ] && [ "$2" = - ] || exit 1
+[ "$(pwd)" = "${EXTRACT_DIR}" ] || exit 1
+IFS= read -r CONTENT && [ "${CONTENT}" = 'archive contents' ] || exit 1
+case "$0" in
+  */System32/tar.exe)
+    [ "${TAR_FAIL}" = 0 ] || exit 1
+    EXTRACTOR=tar
+  ;;
+  */Sysnative/tar.exe) EXTRACTOR=sysnative ;;
+  *) exit 1 ;;
+esac
+mkdir -p node-win-x64 &&
+printf '%s\n' "${EXTRACTOR}" > node-win-x64/node.exe &&
+touch node-win-x64/npm
+EOF
+
+cat > "${BIN_DIR}/unzip" <<'EOF' || die 'could not write unzip fixture'
+#!/bin/sh
+[ "$#" -eq 4 ] && [ "$1" = -q ] && [ "$2" = "${ARCHIVE}" ] && [ "$3" = -d ] && [ "$4" = "${EXTRACT_DIR}" ] || exit 1
+[ "${UNZIP_FAIL-0}" = 0 ] || exit 1
+mkdir -p "${EXTRACT_DIR}/node-win-x64" &&
+printf '%s\n' unzip > "${EXTRACT_DIR}/node-win-x64/node.exe" &&
+touch "${EXTRACT_DIR}/node-win-x64/npm"
+EOF
+chmod +x "${BIN_DIR}/cygpath" "${BIN_DIR}/unzip" "${TAR_FIXTURE}" || die 'could not make tools executable'
+
+# Add the fixtures only after they exist, so shells cache the correct tools.
+PATH="${BIN_DIR}:${PATH}"
+export PATH
+
+VERSION_PATH="${NVM_DIR}/versions/node/v20.0.0/bin"
+extract () { nvm_install_binary_extract win v20.0.0 20.0.0 "${ARCHIVE}" "${EXTRACT_DIR}"; }
+
+reset_install () {
+  rm -rf "${VERSION_PATH}" "${EXTRACT_DIR}" || die 'could not remove previous fixtures'
+  mkdir -p "${VERSION_PATH}" || die 'could not create installed-runtime fixture'
+  printf '%s\n' existing > "${VERSION_PATH}/node.exe" || die 'could not write installed-runtime fixture'
+  printf '%s\n' 'archive contents' > "${ARCHIVE}" || die 'could not write archive fixture'
+  cp -p "${TAR_FIXTURE}" "${WINDOWS_TAR}" && cp -p "${TAR_FIXTURE}" "${SYSNATIVE_TAR}" || die 'could not install tar fixtures'
+  HAVE_UNZIP=0
+  UNZIP_FAIL=0
+  TAR_FAIL=0
+}
+
+reset_install
+(nvm_cd "${TEST_DIR}" && nvm_install_binary_extract win v20.0.0 20.0.0 'archive path.zip' "${EXTRACT_DIR}") || die 'Windows tar should extract a ZIP when unzip is missing'
+[ "$(cat "${VERSION_PATH}/node.exe")" = tar ] && [ -x "${VERSION_PATH}/npm" ] || die 'Windows tar did not install the expected files'
+
+reset_install
+rm -f "${WINDOWS_TAR}" || die 'could not remove System32 tar fixture'
+extract || die 'Sysnative tar should be used when System32 tar is missing'
+[ "$(cat "${VERSION_PATH}/node.exe")" = sysnative ] || die 'Sysnative tar should have been used'
+
+reset_install
+HAVE_UNZIP=1
+extract || die 'unzip should still be preferred when available'
+[ "$(cat "${VERSION_PATH}/node.exe")" = unzip ] || die 'unzip should have been used'
+
+reset_install
+HAVE_UNZIP=1
+UNZIP_FAIL=1
+try extract
+[ "${CAPTURED_EXIT_CODE}" = 1 ] || die 'a failed unzip should not fall back to tar'
+[ "$(cat "${VERSION_PATH}/node.exe")" = existing ] || die 'failed unzip replaced the installed node'
+
+reset_install
+TAR_FAIL=1
+try extract
+[ "${CAPTURED_EXIT_CODE}" = 1 ] || die 'a failed tar should report failure'
+[ "$(cat "${VERSION_PATH}/node.exe")" = existing ] || die 'failed tar replaced the installed node'
+
+reset_install
+rm -f "${WINDOWS_TAR}" "${SYSNATIVE_TAR}" || die 'could not remove tar fixtures'
+try_err extract
+[ "${CAPTURED_EXIT_CODE}" = 1 ] || die 'missing unzip and Windows tar should report failure'
+[ "$(cat "${VERSION_PATH}/node.exe")" = existing ] || die 'missing extractors replaced the installed node'
+case "${CAPTURED_STDERR}" in
+  *'Windows ZIP extraction requires unzip or Windows tar.exe.'*) ;;
+  *) die "missing extractor diagnostic: ${CAPTURED_STDERR}" ;;
+esac

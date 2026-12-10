@@ -4125,7 +4125,30 @@ nvm_install_binary_extract() {
   # For Windows system (Git Bash with MSYS, Cygwin)
   if [ "${NVM_OS}" = 'win' ]; then
     VERSION_PATH="${VERSION_PATH}/bin"
-    command unzip -q "${TARBALL}" -d "${TMPDIR}" || return 1
+    if nvm_has_executable unzip; then
+      command unzip -q "${TARBALL}" -d "${TMPDIR}" || return 1
+    else
+      # Git for Windows no longer ships unzip. Use the system BSD tar,
+      # not the GNU tar that may appear first on PATH.
+      local NVM_SYSTEM_ROOT
+      NVM_SYSTEM_ROOT="${SYSTEMROOT:-${SystemRoot-}}"
+      local NVM_WINDOWS_TAR
+      NVM_WINDOWS_TAR=''
+      if [ -n "${NVM_SYSTEM_ROOT}" ] && NVM_SYSTEM_ROOT="$(command cygpath -u "${NVM_SYSTEM_ROOT}" 2>/dev/null)" && [ -n "${NVM_SYSTEM_ROOT}" ]; then
+        NVM_WINDOWS_TAR="${NVM_SYSTEM_ROOT}/System32/tar.exe"
+        # A 32-bit process on 64-bit Windows may need Sysnative.
+        if [ ! -x "${NVM_WINDOWS_TAR}" ]; then
+          NVM_WINDOWS_TAR="${NVM_SYSTEM_ROOT}/Sysnative/tar.exe"
+        fi
+      fi
+      if [ ! -x "${NVM_WINDOWS_TAR}" ]; then
+        nvm_err 'Windows ZIP extraction requires unzip or Windows tar.exe.'
+        return 1
+      fi
+      # Avoid passing possibly non-ASCII paths to native tar.exe.
+      # Open the archive before changing directory, using file redirection.
+      (nvm_cd "${TMPDIR}" && command "${NVM_WINDOWS_TAR}" -xf -) < "${TARBALL}" || return 1
+    fi
     # Replace any pre-existing (possibly broken or partial) install so the
     # move below cannot collide with leftover files. Safe here: the archive
     # has already downloaded and unzipped successfully into TMPDIR.
