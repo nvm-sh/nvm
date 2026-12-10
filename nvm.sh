@@ -3451,7 +3451,41 @@ nvm_get_checksum() {
     SHASUMS_URL="${MIRROR}/${3}/SHASUMS.txt"
   fi
 
-  nvm_download -L -s "${SHASUMS_URL}" -o - | command awk -v tarball="${4}.${5}" '{ if (tarball == $2) print $1 }'
+  # Stream directly from nvm_download to awk (no shell buffering, no temp file,
+  # no extra fds) and append a sentinel trailer carrying nvm_download's status.
+  local NVM_DL_RC
+  NVM_DL_RC=0
+  local NVM_SHASUMS_SENTINEL
+  NVM_SHASUMS_SENTINEL="__NVM_SHASUMS_DL_RC_$$__"
+  local NVM_CHECKSUM_STATUS
+  NVM_CHECKSUM_STATUS=0
+  {
+    NVM_DL_RC=0
+    nvm_download -L -s "${SHASUMS_URL}" -o - || NVM_DL_RC=$?
+    nvm_echo
+    nvm_echo "${NVM_SHASUMS_SENTINEL} ${NVM_DL_RC}"
+  } | command awk -v tarball="${4}.${5}" -v sentinel="${NVM_SHASUMS_SENTINEL}" '
+    {
+      if ($1 == sentinel && NF == 2) {
+        dl = $2
+        dl_nr = NR
+      } else if (tarball == $2) {
+        if (++matches == 1) { sum = $1 } else if ("" $1 != "" sum) { conflict = 1 }
+      }
+    }
+    END {
+      if (dl_nr != NR || dl != "0") { exit 65 }
+      if (conflict) { exit 66 }
+      if (matches >= 1) { print sum }
+    }
+  ' || NVM_CHECKSUM_STATUS=$?
+  if [ "${NVM_CHECKSUM_STATUS}" -eq 65 ]; then
+    return 3
+  elif [ "${NVM_CHECKSUM_STATUS}" -eq 66 ]; then
+    return 5
+  elif [ "${NVM_CHECKSUM_STATUS}" -ne 0 ]; then
+    return 4
+  fi
 }
 
 nvm_get_remote_aliases() {
@@ -4411,8 +4445,23 @@ nvm_download_artifact() {
     return 6
   fi
 
+  local CHECKSUM_STATUS
+  CHECKSUM_STATUS=0
   local CHECKSUM
-  CHECKSUM="$(nvm_get_checksum "${FLAVOR}" "${TYPE}" "${VERSION}" "${SLUG}" "${COMPRESSION}")"
+  CHECKSUM="$(nvm_get_checksum "${FLAVOR}" "${TYPE}" "${VERSION}" "${SLUG}" "${COMPRESSION}")" || CHECKSUM_STATUS=$?
+  if [ "${CHECKSUM_STATUS}" -eq 3 ]; then
+    nvm_err "Failed to download checksums for ${SLUG}.${COMPRESSION}."
+    return 6
+  elif [ "${CHECKSUM_STATUS}" -eq 5 ]; then
+    nvm_err "Multiple checksums found for ${SLUG}.${COMPRESSION}."
+    return 6
+  elif [ "${CHECKSUM_STATUS}" -ne 0 ]; then
+    nvm_err "Failed to determine checksum for ${SLUG}.${COMPRESSION}."
+    return 6
+  elif [ -z "${CHECKSUM}" ]; then
+    nvm_err "No checksum available for ${SLUG}.${COMPRESSION}."
+    return 6
+  fi
 
   command mkdir -p "${tmpdir}/files" || {
     nvm_err "creating directory ${tmpdir}/files failed"

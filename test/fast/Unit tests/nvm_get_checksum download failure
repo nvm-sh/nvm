@@ -1,0 +1,197 @@
+#!/bin/sh
+
+WORK=''
+ORIG_PATH="${PATH}"
+cleanup() {
+  PATH="${ORIG_PATH}"
+  export PATH
+  [ -z "${WORK}" ] || command rm -rf "${WORK}"
+  unset -f nvm_download nvm_get_checksum_alg nvm_get_mirror
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+\. ../../common.sh || die 'could not source common.sh'
+
+WORK="$(mktemp -d)" || die 'could not create temp dir'
+
+nvm_get_mirror() { nvm_echo 'http://example.com'; }
+nvm_get_checksum_alg() { nvm_echo 'sha-256'; }
+
+# When downloading the checksum manifest fails, nvm_get_checksum must propagate
+# exit code 3 instead of silently succeeding with empty output, even if a
+# matching checksum line was emitted before the failure.
+nvm_download() { return 22; }
+try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64-musl tar.xz
+[ "${CAPTURED_EXIT_CODE}" = '3' ] || die "download failure: expected exit code 3, got ${CAPTURED_EXIT_CODE}"
+[ -z "${CAPTURED_STDOUT}" ] || die "download failure: expected empty stdout, got >${CAPTURED_STDOUT}<"
+
+nvm_download() {
+  nvm_echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz'
+  return 22
+}
+try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+[ "${CAPTURED_EXIT_CODE}" = '3' ] || die "partial download failure: expected exit code 3, got ${CAPTURED_EXIT_CODE}"
+[ -z "${CAPTURED_STDOUT}" ] || die "partial download failure: expected empty stdout, got >${CAPTURED_STDOUT}<"
+
+# Identical duplicate checksum entries for the same archive succeed cleanly,
+# while conflicting checksum entries fail with exit code 5.
+nvm_download() {
+  nvm_echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz'
+  nvm_echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz'
+}
+try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+[ "${CAPTURED_EXIT_CODE}" = '0' ] || die "identical duplicate entries: expected exit code 0, got ${CAPTURED_EXIT_CODE}"
+[ "${CAPTURED_STDOUT}" = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ] || die "identical duplicate entries: unexpected checksum >${CAPTURED_STDOUT}<"
+
+nvm_download() {
+  nvm_echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz'
+  nvm_echo 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  node-v22.14.0-linux-x64.tar.xz'
+}
+try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+[ "${CAPTURED_EXIT_CODE}" = '5' ] || die "conflicting duplicate entries: expected exit code 5, got ${CAPTURED_EXIT_CODE}"
+[ -z "${CAPTURED_STDOUT}" ] || die "conflicting duplicate entries: expected empty stdout, got >${CAPTURED_STDOUT}<"
+
+# All-numeric 64-digit checksums differing only in the last digit must still be
+# compared as strings (not IEEE-754 floats) and flagged as conflicting.
+nvm_download() {
+  nvm_echo '1111111111111111111111111111111111111111111111111111111111111111  node-v22.14.0-linux-x64.tar.xz'
+  nvm_echo '1111111111111111111111111111111111111111111111111111111111111112  node-v22.14.0-linux-x64.tar.xz'
+}
+try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+[ "${CAPTURED_EXIT_CODE}" = '5' ] || die "numeric conflicting entries: expected exit code 5, got ${CAPTURED_EXIT_CODE}"
+[ -z "${CAPTURED_STDOUT}" ] || die "numeric conflicting entries: expected empty stdout, got >${CAPTURED_STDOUT}<"
+
+# When the checksum manifest downloads cleanly but omits the requested tarball,
+# nvm_get_checksum succeeds with empty output.
+nvm_download() {
+  nvm_echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz'
+}
+try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64-musl tar.xz
+[ "${CAPTURED_EXIT_CODE}" = '0' ] || die "missing entry: expected exit code 0, got ${CAPTURED_EXIT_CODE}"
+[ -z "${CAPTURED_STDOUT}" ] || die "missing entry: expected empty stdout, got >${CAPTURED_STDOUT}<"
+
+# Raw manifest bytes (such as NUL bytes) must stream directly to awk without
+# shell variable buffering altering the filename.
+nvm_download() {
+  command printf 'deadbeef  node-v22.14.0-linux-x64\000.tar.xz\n'
+}
+try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+[ "${CAPTURED_EXIT_CODE}" = '0' ] || die "raw bytes: expected exit code 0, got ${CAPTURED_EXIT_CODE}"
+[ -z "${CAPTURED_STDOUT}" ] || die "raw bytes: NUL-separated filename must not match, got >${CAPTURED_STDOUT}<"
+
+# When awk fails after a clean download, nvm_get_checksum returns 4 (distinct
+# from download failure 3). Skip PATH-based awk stubbing if this shell runs awk
+# as a built-in applet (e.g. BusyBox standalone ash) and verify via bash instead.
+nvm_download() {
+  nvm_echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz'
+}
+MOCK_BIN="${WORK}/bin"
+command mkdir -p "${MOCK_BIN}" || die 'could not create mock bin dir'
+{
+  nvm_echo '#!/bin/sh'
+  nvm_echo 'command cat >/dev/null; exit 2'
+} > "${MOCK_BIN}/awk" || die 'could not create mock awk'
+command chmod +x "${MOCK_BIN}/awk" || die 'could not chmod mock awk'
+if [ "$(PATH="${MOCK_BIN}:${ORIG_PATH}" command -v awk 2>/dev/null)" = "${MOCK_BIN}/awk" ]; then
+  PATH="${MOCK_BIN}:${ORIG_PATH}"
+  export PATH
+  try nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+  PATH="${ORIG_PATH}"
+  export PATH
+  [ "${CAPTURED_EXIT_CODE}" = '4' ] || die "awk failure: expected exit code 4, got ${CAPTURED_EXIT_CODE}"
+  [ -z "${CAPTURED_STDOUT}" ] || die "awk failure: expected empty stdout, got >${CAPTURED_STDOUT}<"
+elif command -v bash >/dev/null 2>&1; then
+  AWK_STATUS=0
+  AWK_OUT="$(PATH="${MOCK_BIN}:${ORIG_PATH}" command bash -c '
+    set -- --no-use
+    \. ../../../nvm.sh || exit 99
+    nvm_get_mirror() { nvm_echo "http://example.com"; }
+    nvm_get_checksum_alg() { nvm_echo "sha-256"; }
+    nvm_download() { nvm_echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz"; }
+    nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+  ')" || AWK_STATUS=$?
+  [ "${AWK_STATUS}" = '4' ] || die "awk failure (bash): expected exit code 4, got ${AWK_STATUS}"
+  [ -z "${AWK_OUT}" ] || die "awk failure (bash): expected empty stdout, got >${AWK_OUT}<"
+fi
+
+# Matching entry succeeds even under noclobber and without disturbing caller fd 3.
+nvm_download() {
+  nvm_echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz'
+}
+FD3_FILE="${WORK}/fd3.out"
+OUTPUT="$(
+  set -o noclobber
+  exec 3> "${FD3_FILE}"
+  nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz || exit $?
+  nvm_echo 'caller-fd3-ok' >&3
+)" || die 'noclobber + fd 3: expected exit code 0'
+[ "${OUTPUT}" = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ] || die "noclobber + fd 3: unexpected checksum >${OUTPUT}<"
+[ "$(command cat "${FD3_FILE}")" = 'caller-fd3-ok' ] || die "noclobber + fd 3: caller fd 3 was disturbed: >$(command cat "${FD3_FILE}")<"
+
+# Bash xtrace on fd 3 or fd 4 must not leak trace lines into checksum stdout or
+# suppress downloader stderr, and a closed BASH_XTRACEFD must not abort downloads.
+if command -v bash >/dev/null 2>&1; then
+  for TRACE_FD in 3 +3 4 +4; do
+    TRACE_LOG="${WORK}/xtrace-fd${TRACE_FD}.log"
+    TRACE_ERR="${WORK}/xtrace-fd${TRACE_FD}.err"
+    TRACE_OUT="$(command bash -c '
+      TRACE_FD="$1"
+      TRACE_LOG="$2"
+      set -- --no-use
+      \. ../../../nvm.sh || exit 99
+      nvm_get_mirror() { nvm_echo "http://example.com"; }
+      nvm_get_checksum_alg() { nvm_echo "sha-256"; }
+      nvm_download() {
+        nvm_err "downloader-stderr-visible"
+        nvm_echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz"
+      }
+      case "${TRACE_FD}" in
+        3 | +3) exec 3> "${TRACE_LOG}" || exit 98 ;;
+        *) exec 4> "${TRACE_LOG}" || exit 98 ;;
+      esac
+      readonly BASH_XTRACEFD="${TRACE_FD}"
+      set -x
+      nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+    ' _ "${TRACE_FD}" "${TRACE_LOG}" 2>"${TRACE_ERR}")" || die "BASH_XTRACEFD=${TRACE_FD}: expected exit code 0"
+    [ "${TRACE_OUT}" = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ] || die "BASH_XTRACEFD=${TRACE_FD}: unexpected stdout >${TRACE_OUT}<"
+    case "$(command cat "${TRACE_ERR}")" in
+      *'downloader-stderr-visible'*) ;;
+      *) die "BASH_XTRACEFD=${TRACE_FD}: downloader stderr was suppressed" ;;
+    esac
+
+    # Closed BASH_XTRACEFD in POSIX mode must not abort checksum lookup.
+    CLOSED_OUT="$(command bash --posix -c '
+      TRACE_FD="$1"
+      set -- --no-use
+      \. ../../../nvm.sh || exit 99
+      nvm_get_mirror() { nvm_echo "http://example.com"; }
+      nvm_get_checksum_alg() { nvm_echo "sha-256"; }
+      nvm_download() { nvm_echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz"; }
+      exec 3>&- 4>&-
+      BASH_XTRACEFD="${TRACE_FD}"
+      nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+    ' _ "${TRACE_FD}")" || die "closed BASH_XTRACEFD=${TRACE_FD}: expected exit code 0"
+    [ "${CLOSED_OUT}" = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ] || die "closed BASH_XTRACEFD=${TRACE_FD}: unexpected stdout >${CLOSED_OUT}<"
+  done
+
+  # Bash functrace (set -T) with a DEBUG trap writing to fd 3 must not pollute checksum stdout.
+  DEBUG_LOG="${WORK}/debug-fd3.log"
+  DEBUG_OUT="$(command bash -c '
+    DEBUG_LOG="$1"
+    set -- --no-use
+    \. ../../../nvm.sh || exit 99
+    nvm_get_mirror() { nvm_echo "http://example.com"; }
+    nvm_get_checksum_alg() { nvm_echo "sha-256"; }
+    nvm_download() { nvm_echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.14.0-linux-x64.tar.xz"; }
+    exec 3> "${DEBUG_LOG}" || exit 98
+    set -T
+    trap '\''printf "debug\n" >&3'\'' DEBUG
+    nvm_get_checksum node std v22.14.0 node-v22.14.0-linux-x64 tar.xz
+  ' _ "${DEBUG_LOG}")" || die 'set -T DEBUG trap on fd 3: expected exit code 0'
+  [ "${DEBUG_OUT}" = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ] || die "set -T DEBUG trap on fd 3: unexpected stdout >${DEBUG_OUT}<"
+fi
