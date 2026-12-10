@@ -1,0 +1,46 @@
+#!/bin/sh
+
+cleanup() {
+  unset -f nvm_get_os nvm_get_arch
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+TEST_OS='linux'
+TEST_ARCH='ppc64le-musl'
+nvm_get_os() { nvm_echo "${TEST_OS}"; }
+nvm_get_arch() { nvm_echo "${TEST_ARCH}"; }
+
+assert_slug() {
+  local EXPECTED
+  EXPECTED="$1"
+  shift
+  local ACTUAL
+  ACTUAL="$(nvm_get_download_slug "$@")"
+  [ "${ACTUAL}" = "${EXPECTED}" ] || die "nvm_get_download_slug $* (os=${TEST_OS}, arch=${TEST_ARCH}): expected >${EXPECTED}<, got >${ACTUAL}<"
+}
+
+# Merged versions keep musl-suffixed arches intact.
+for TEST_ARCH in x64-musl arm64-musl ppc64le-musl s390x-musl armv7l-musl armv6l-musl x86-musl loong64-musl; do
+  assert_slug "node-v22.14.0-linux-${TEST_ARCH}" node binary v22.14.0
+done
+
+# Unmerged ARM musl versions rewrite to arm-pi-musl (never glibc arm-pi).
+for TEST_ARCH in armv6l-musl armv7l-musl; do
+  assert_slug 'node-v0.12.18-linux-arm-pi-musl' node binary v0.12.18
+  assert_slug 'iojs-v3.3.1-linux-arm-pi-musl' iojs binary v3.3.1
+done
+
+# Non-musl unmerged ARM versions keep arm-pi.
+for TEST_ARCH in armv6l armv7l; do
+  assert_slug 'node-v0.12.18-linux-arm-pi' node binary v0.12.18
+done
+
+# Source slugs are unaffected.
+TEST_ARCH='armv7l-musl'
+assert_slug 'node-v0.12.18' node source v0.12.18
+assert_slug 'node-v22.14.0' node source v22.14.0

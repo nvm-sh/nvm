@@ -4031,12 +4031,12 @@ nvm_get_arch() {
     HOST_ARCH=armv7l
   fi
 
-  if [ -f "/etc/alpine-release" ] && [ "_${NVM_OS}" = "_linux" ]; then
-    # Alpine Linux uses musl libc; map to musl variants where available
+  if [ -f "${NVM_ALPINE_RELEASE:-/etc/alpine-release}" ] && [ "_${NVM_OS}" = "_linux" ]; then
+    # Alpine Linux uses musl libc, which glibc binaries do not run on
     # See https://unofficial-builds.nodejs.org/download/release/
     case "${NVM_ARCH}" in
-      x64) NVM_ARCH=x64-musl ;;
-      arm64) NVM_ARCH=arm64-musl ;;
+      '' | *-musl) ;;
+      *) NVM_ARCH="${NVM_ARCH}-musl" ;;
     esac
   fi
 
@@ -4324,9 +4324,10 @@ nvm_get_download_slug() {
   local NVM_ARCH
   NVM_ARCH="$(nvm_get_arch)"
   if ! nvm_is_merged_node_version "${VERSION}"; then
-    if [ "${NVM_ARCH}" = 'armv6l' ] || [ "${NVM_ARCH}" = 'armv7l' ]; then
-      NVM_ARCH="arm-pi"
-    fi
+    case "${NVM_ARCH}" in
+      armv6l | armv7l) NVM_ARCH='arm-pi' ;;
+      armv6l-musl | armv7l-musl) NVM_ARCH='arm-pi-musl' ;;
+    esac
   fi
 
   # If running MAC M1 :: ARM64 binaries are not available for Node < 16.0.0
@@ -4696,7 +4697,7 @@ nvm_install_source() {
 
   local NVM_ARCH
   NVM_ARCH="$(nvm_get_arch)"
-  if [ "${NVM_ARCH}" = 'armv6l' ] || [ "${NVM_ARCH}" = 'armv7l' ]; then
+  if [ "${NVM_ARCH%-musl}" = 'armv6l' ] || [ "${NVM_ARCH%-musl}" = 'armv7l' ]; then
     if [ -n "${ADDITIONAL_PARAMETERS}" ]; then
       ADDITIONAL_PARAMETERS="--without-snapshot ${ADDITIONAL_PARAMETERS}"
     else

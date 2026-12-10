@@ -1,0 +1,136 @@
+#!/bin/sh
+
+WORK=''
+ORIG_PATH="${PATH}"
+ORIG_ALPINE_RELEASE="${NVM_ALPINE_RELEASE-}"
+cleanup() {
+  PATH="${ORIG_PATH}"
+  export PATH
+  if [ -n "${ORIG_ALPINE_RELEASE}" ]; then NVM_ALPINE_RELEASE="${ORIG_ALPINE_RELEASE}"; export NVM_ALPINE_RELEASE; else unset NVM_ALPINE_RELEASE; fi
+  [ -z "${WORK}" ] || command rm -rf "${WORK}"
+  unset -f nvm_get_os
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+WORK="$(mktemp -d)" || die 'could not create temp dir'
+MOCK_BIN="${WORK}/bin"
+command mkdir -p "${MOCK_BIN}" || die 'could not create mock bin dir'
+ALPINE_FILE="${WORK}/alpine-release"
+MISSING_FILE="${WORK}/no-alpine-release"
+nvm_echo '3.22.0' > "${ALPINE_FILE}" || die 'could not create alpine-release fixture'
+
+# Mock nvm_get_os, getconf, and od directly so host OS probes (such as
+# /etc/os-release, OpenHarmony /system/bin/param, or /sbin/init) cannot affect assertions.
+TEST_OS='linux'
+nvm_get_os() { nvm_echo "${TEST_OS}"; }
+{
+  nvm_echo '#!/bin/sh'
+  nvm_echo 'echo 64'
+} > "${MOCK_BIN}/getconf" || die 'could not create mock getconf'
+command chmod +x "${MOCK_BIN}/getconf" || die 'could not chmod mock getconf'
+
+set_od_elf_class() {
+  local ELF_BYTE
+  ELF_BYTE="$1"
+  {
+    nvm_echo '#!/bin/sh'
+    nvm_echo "printf ' %s\\n' '${ELF_BYTE}'"
+  } > "${MOCK_BIN}/od" || die 'could not create mock od'
+  command chmod +x "${MOCK_BIN}/od" || die 'could not chmod mock od'
+}
+set_od_elf_class '02'
+
+set_uname() {
+  local KERNEL
+  KERNEL="$1"
+  local MACHINE
+  MACHINE="$2"
+  {
+    nvm_echo '#!/bin/sh'
+    nvm_echo 'case "${1-}" in'
+    nvm_echo "  -m) echo '${MACHINE}' ;;"
+    nvm_echo "  -a) echo '${KERNEL} host 6.6.0 ${MACHINE}' ;;"
+    nvm_echo "  *) echo '${KERNEL}' ;;"
+    nvm_echo 'esac'
+  } > "${MOCK_BIN}/uname" || die 'could not create mock uname'
+  command chmod +x "${MOCK_BIN}/uname" || die 'could not chmod mock uname'
+}
+
+assert_arch() {
+  local OS_NAME
+  OS_NAME="$1"
+  local KERNEL
+  KERNEL="$2"
+  local MACHINE
+  MACHINE="$3"
+  local EXPECTED
+  EXPECTED="$4"
+  TEST_OS="${OS_NAME}"
+  set_uname "${KERNEL}" "${MACHINE}"
+  PATH="${MOCK_BIN}:${ORIG_PATH}"
+  export PATH
+  local ACTUAL
+  ACTUAL="$(nvm_get_arch)"
+  PATH="${ORIG_PATH}"
+  export PATH
+  [ "${ACTUAL}" = "${EXPECTED}" ] || die "nvm_get_arch (${OS_NAME}/${MACHINE}, alpine=${NVM_ALPINE_RELEASE}): expected >${EXPECTED}<, got >${ACTUAL}<"
+}
+
+# BusyBox standalone ash executes `command uname` as a built-in applet rather
+# than honoring PATH mocks; probe with a unique value that never matches any
+# real machine architecture, and re-exec once in a shell that resolves via PATH.
+set_uname Linux nvm-mock-arch
+PATH="${MOCK_BIN}:${ORIG_PATH}"
+export PATH
+UNAME_CHECK="$(command uname -m 2>/dev/null)"
+PATH="${ORIG_PATH}"
+export PATH
+if [ "${UNAME_CHECK}" != 'nvm-mock-arch' ]; then
+  if [ -z "${NVM_ARCH_TEST_REEXEC-}" ]; then
+    for ALT_SH in /bin/sh bash dash zsh; do
+      if [ "$(PATH="${MOCK_BIN}:${ORIG_PATH}" command "${ALT_SH}" -c 'command uname -m' 2>/dev/null)" = 'nvm-mock-arch' ]; then
+        NVM_ARCH_TEST_REEXEC=1
+        export NVM_ARCH_TEST_REEXEC
+        cleanup
+        exec "${ALT_SH}" "$0" "$@"
+      fi
+    done
+  fi
+  nvm_echo 'shell runs command uname as a built-in applet and no PATH-honoring shell is available; skipping'
+  exit 0
+fi
+
+# On Alpine Linux, every Linux architecture receives -musl.
+NVM_ALPINE_RELEASE="${ALPINE_FILE}"
+export NVM_ALPINE_RELEASE
+assert_arch linux Linux x86_64 x64-musl
+assert_arch linux Linux aarch64 arm64-musl
+assert_arch linux Linux ppc64le ppc64le-musl
+assert_arch linux Linux s390x s390x-musl
+assert_arch linux Linux armv7l armv7l-musl
+assert_arch linux Linux armv6l armv6l-musl
+assert_arch linux Linux i686 x86-musl
+assert_arch linux Linux loongarch64 loong64-musl
+assert_arch linux Linux riscv64 riscv64-musl
+
+# 64-bit ARM kernel with 32-bit ELF userland demotes to armv7l-musl on Alpine.
+set_od_elf_class '01'
+assert_arch linux Linux aarch64 armv7l-musl
+set_od_elf_class '02'
+
+# Non-Linux OSes never receive -musl even if the alpine-release file exists.
+assert_arch darwin Darwin arm64 arm64
+assert_arch openharmony Linux x86_64 x64
+
+# On non-Alpine Linux, no architecture receives -musl.
+NVM_ALPINE_RELEASE="${MISSING_FILE}"
+export NVM_ALPINE_RELEASE
+assert_arch linux Linux x86_64 x64
+assert_arch linux Linux ppc64le ppc64le
+assert_arch linux Linux armv7l armv7l
+assert_arch linux Linux loongarch64 loong64
