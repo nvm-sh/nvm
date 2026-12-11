@@ -163,11 +163,6 @@ assert_records reinstall-packages
 NVM_TEST_LINKS=''
 check_migration reinstall-packages v20.0.0
 
-# Exercise link status propagation independently of zsh word splitting.
-if nvm_is_zsh; then
-  setopt shwordsplit || die 'could not enable zsh word splitting'
-fi
-
 # An earlier failed link must not prevent a later link or be masked by it.
 NVM_TEST_FIRST_LINK="${TMP_DIR}/first linked package"
 NVM_TEST_SECOND_LINK="${TMP_DIR}/second linked package"
