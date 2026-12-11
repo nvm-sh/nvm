@@ -1,0 +1,64 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+mkdir -p "${TEST_DIR}/home" "${TEST_DIR}/project" "${TEST_DIR}/bin" || die 'could not create test directories'
+printf 'https://user:SECRET@github.com\n' > "${TEST_DIR}/home/.git-credentials" || die 'could not write the secret'
+NVMRC="${TEST_DIR}/project/.nvmrc"
+ln -s ../home/.git-credentials "${NVMRC}" || die 'could not make the symlink'
+printf 'v20.0.0\n' > "${TEST_DIR}/project/regular" || die 'could not write the replacement'
+
+export NVMRC TEST_DIR
+# Another user who can write the directory swaps a regular file in after `.nvmrc` is opened.
+# The mocks report the opened file as having the replacement's inode number, on another device,
+# as a file another user minted on another filesystem could.
+cat > "${TEST_DIR}/bin/cat" <<'EOF'
+#!/bin/sh
+[ -e "${TEST_DIR}/swapped" ] || { : > "${TEST_DIR}/swapped"; command mv -f "${TEST_DIR}/project/regular" "${NVMRC}"; }
+PATH="${PATH#*:}"
+exec cat "$@"
+EOF
+cat > "${TEST_DIR}/bin/ls" <<'EOF'
+#!/bin/sh
+PATH="${PATH#*:}"
+if [ "$*" = '-dLi /dev/stdin' ]; then
+  INODE="$(ls -di "${NVMRC}")" || exit
+  INODE="${INODE#"${INODE%%[! ]*}"}"
+  echo "${INODE%% *} /dev/stdin"
+  exit
+fi
+exec ls "$@"
+EOF
+cat > "${TEST_DIR}/bin/stat" <<'EOF'
+#!/bin/sh
+PATH="${PATH#*:}"
+case "$*" in
+  '-L -c %d:%i:%h /dev/stdin') AT_PATH="$(stat -c '%d:%i:%h' "${NVMRC}")" || exit ;;
+  '-f %d:%i:%l') AT_PATH="$(stat -f '%d:%i:%l' "${NVMRC}")" || exit ;;
+  *) exec stat "$@" ;;
+esac
+echo "$((${AT_PATH%%:*} + 1)):${AT_PATH#*:}"
+EOF
+chmod +x "${TEST_DIR}/bin/cat" "${TEST_DIR}/bin/ls" "${TEST_DIR}/bin/stat" || die 'could not make the mocks executable'
+
+CAPTURED_EXIT_CODE=0
+CAPTURED_STDOUT="$(set +x; PATH="${TEST_DIR}/bin:${PATH}" nvm_process_nvmrc "${NVMRC}" 2> "${TEST_DIR}/stderr")" || CAPTURED_EXIT_CODE=$?
+CAPTURED_STDERR="$(command cat "${TEST_DIR}/stderr")"
+[ -e "${TEST_DIR}/swapped" ] || die 'expected the mocked `cat` to swap the file'
+case "${CAPTURED_STDOUT}${CAPTURED_STDERR}" in
+  *SECRET*) die "expected the content to not be shown; got >${CAPTURED_STDOUT}${CAPTURED_STDERR}<" ;;
+esac
+[ "${CAPTURED_EXIT_CODE}" = 1 ] || die "expected the replaced file to be invalid; got exit code ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDERR}" in
+  *'was replaced while being read'*) ;;
+  *) die "expected the replacement to be reported; got >${CAPTURED_STDERR}<" ;;
+esac

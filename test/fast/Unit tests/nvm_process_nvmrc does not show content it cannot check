@@ -1,0 +1,27 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+mkdir -p "${TEST_DIR}/bin" || die 'could not create the mock directory'
+printf 'not a version\n' > "${TEST_DIR}/.nvmrc" || die 'could not write .nvmrc'
+printf '#!/bin/sh\nexit 1\n' > "${TEST_DIR}/bin/stat" || die 'could not write the stat mock'
+chmod +x "${TEST_DIR}/bin/stat" || die 'could not make the stat mock executable'
+
+CAPTURED_EXIT_CODE=0
+CAPTURED_STDOUT="$(set +x; PATH="${TEST_DIR}/bin:${PATH}" nvm_process_nvmrc "${TEST_DIR}/.nvmrc" 2> "${TEST_DIR}/stderr")" || CAPTURED_EXIT_CODE=$?
+CAPTURED_STDERR="$(command cat "${TEST_DIR}/stderr")"
+[ "${CAPTURED_EXIT_CODE}" = 1 ] || die "expected an unchecked .nvmrc to be invalid; got exit code ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDOUT}${CAPTURED_STDERR}" in
+  *'not a version'*) die "expected the content to not be shown; got >${CAPTURED_STDOUT}${CAPTURED_STDERR}<" ;;
+  *'could not be checked'*) ;;
+  *) die "expected the failed check to be reported; got >${CAPTURED_STDERR}<" ;;
+esac

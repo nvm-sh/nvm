@@ -1175,20 +1175,37 @@ nvm_is_version_or_alias() {
   nvm_is_valid_version "${1-}" || nvm_alias "${1-}" > /dev/null 2>&1
 }
 
+# Prints the device, inode, and link count of the file at the path, without following a symlink,
+# or, with no path, of the file open on stdin.
+nvm_file_identity() {
+  if command stat -c '%i' / >/dev/null 2>&1; then
+    if [ $# -eq 0 ]; then
+      command stat -L -c '%d:%i:%h' /dev/stdin
+    else
+      command stat -c '%d:%i:%h' "$1"
+    fi
+  elif [ $# -eq 0 ]; then
+    # BSD `stat -L /dev/stdin` reports the device of `/dev`, but with no path it reports the open file
+    command stat -f '%d:%i:%l'
+  else
+    command stat -f '%d:%i:%l' "$1"
+  fi
+}
+
 nvm_process_nvmrc() {
   local NVM_NVMRC_PATH
   NVM_NVMRC_PATH="$1"
-  local NVM_NVMRC_FIND_PATH
+  local NVM_NVMRC_STAT_PATH
   case "${NVM_NVMRC_PATH}" in
-    /*) NVM_NVMRC_FIND_PATH="${NVM_NVMRC_PATH}" ;;
-    *) NVM_NVMRC_FIND_PATH="./${NVM_NVMRC_PATH}" ;;
+    /*) NVM_NVMRC_STAT_PATH="${NVM_NVMRC_PATH}" ;;
+    *) NVM_NVMRC_STAT_PATH="./${NVM_NVMRC_PATH}" ;;
   esac
 
   # a symlink can point at any file, so only a version or an existing alias is accepted from it, and its content is never shown.
   # A symlink can be swapped in after any check, so read from one open, then check that what was read is the path's only link.
   local NVM_NVMRC_CONTENT
   local NVM_NVMRC_VERSION
-  local NVM_NVMRC_INODE
+  local NVM_NVMRC_OPENED
   {
     NVM_NVMRC_CONTENT="$(command cat)"
     if NVM_NVMRC_VERSION="$(nvm_process_nvmrc_content "${NVM_NVMRC_CONTENT}" 2>/dev/null)" \
@@ -1196,17 +1213,21 @@ nvm_process_nvmrc() {
       nvm_echo "${NVM_NVMRC_VERSION}"
       return 0
     fi
-    NVM_NVMRC_INODE="$(command ls -dLi /dev/stdin)"
+    NVM_NVMRC_OPENED="$(nvm_file_identity 2>/dev/null)" ||:
   } < "${NVM_NVMRC_PATH}" || return
 
-  NVM_NVMRC_INODE="${NVM_NVMRC_INODE#"${NVM_NVMRC_INODE%%[! ]*}"}"
-  NVM_NVMRC_INODE="${NVM_NVMRC_INODE%%[!0123456789]*}"
   if [ -L "${NVM_NVMRC_PATH}" ]; then
     nvm_err "invalid .nvmrc! '${NVM_NVMRC_PATH}' is a symbolic link, so it must contain a version or an alias name; its content is not shown."
     return 1
   fi
-  if [ -z "${NVM_NVMRC_INODE}" ] \
-    || [ -z "$(command find "${NVM_NVMRC_FIND_PATH}" -prune -type f -links 1 -inum "${NVM_NVMRC_INODE}")" ]; then
+  local NVM_NVMRC_AT_PATH
+  NVM_NVMRC_AT_PATH="$(nvm_file_identity "${NVM_NVMRC_STAT_PATH}" 2>/dev/null)"
+  if [ -z "${NVM_NVMRC_OPENED}" ] || [ -z "${NVM_NVMRC_AT_PATH}" ]; then
+    nvm_err "invalid .nvmrc! '${NVM_NVMRC_PATH}' could not be checked for being replaced while being read, so it must contain a version or an alias name; its content is not shown."
+    return 1
+  fi
+  # one `lstat` of the path must find the opened file, on the same device, with no other link
+  if [ "${NVM_NVMRC_AT_PATH}" != "${NVM_NVMRC_OPENED}" ] || [ "${NVM_NVMRC_AT_PATH##*:}" != 1 ]; then
     nvm_err "invalid .nvmrc! '${NVM_NVMRC_PATH}' has another link, or was replaced while being read, so it must contain a version or an alias name; its content is not shown."
     return 1
   fi
@@ -7732,7 +7753,7 @@ nvm() {
         nvm_print_color_legend \
         nvm_echo_with_colors nvm_err_with_colors \
         nvm_get_artifact_compression nvm_install_binary_extract nvm_extract_tarball \
-        nvm_process_nvmrc nvm_process_nvmrc_content nvm_nvmrc_invalid_msg nvm_is_version_or_alias \
+        nvm_file_identity nvm_process_nvmrc nvm_process_nvmrc_content nvm_nvmrc_invalid_msg nvm_is_version_or_alias \
         nvm_write_nvmrc nvm_hash_reset \
         nvm_prune \
         >/dev/null 2>&1
