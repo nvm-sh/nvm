@@ -1,0 +1,34 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { printf '%s\n' "$*"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}/alias/lts" || die 'could not create the alias dir'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+# Cygwin and MSYS2 resolve a backslash-separated `..`; elsewhere, a file with that literal name stands in for its target.
+for TRAVERSAL in '..\..\outside' '..\../outside' 'lts\..\..\outside' 'a/..\..\outside' '..\'; do
+  printf 'SECRET\n' > "${NVM_DIR}/alias/${TRAVERSAL}" 2>/dev/null || :
+  try_err nvm_alias "${TRAVERSAL}"
+  [ "${CAPTURED_EXIT_CODE}" = 3 ] || die "'nvm_alias ${TRAVERSAL}' exited with ${CAPTURED_EXIT_CODE}, expected 3"
+  [ -z "${CAPTURED_STDOUT}" ] || die "'nvm_alias ${TRAVERSAL}' produced output: ${CAPTURED_STDOUT}"
+  case "${CAPTURED_STDERR}" in
+    *"invalid alias name: ${TRAVERSAL}"*) ;;
+    *) die "'nvm_alias ${TRAVERSAL}' produced stderr: ${CAPTURED_STDERR}" ;;
+  esac
+done
+
+# a backslash that doesn't separate a `..` component is still part of the name
+printf 'v1.2.3\n' > "${NVM_DIR}/alias/a\b..c" || die 'could not write the alias'
+try nvm_alias 'a\b..c'
+[ "${CAPTURED_EXIT_CODE}" = 0 ] && [ "${CAPTURED_STDOUT}" = v1.2.3 ] || die "'nvm_alias a\b..c' got ${CAPTURED_EXIT_CODE} >${CAPTURED_STDOUT}<"

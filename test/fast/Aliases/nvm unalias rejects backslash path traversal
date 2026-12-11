@@ -1,0 +1,33 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { printf '%s\n' "$*"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}/alias" || die 'could not create the alias dir'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+# Cygwin and MSYS2 resolve a backslash-separated `..`; elsewhere, a file with that literal name stands in for its target.
+for TRAVERSAL in '..\..\outside' '..\'; do
+  printf 'v1.2.3\n' > "${NVM_DIR}/alias/${TRAVERSAL}" || die 'could not write the stand-in file'
+  try_err nvm unalias "${TRAVERSAL}"
+  [ "${CAPTURED_EXIT_CODE}" = 3 ] || die "'nvm unalias ${TRAVERSAL}' exited with ${CAPTURED_EXIT_CODE}, expected 3"
+  case "${CAPTURED_STDERR}" in
+    *"invalid alias name: ${TRAVERSAL}"*) ;;
+    *) die "'nvm unalias ${TRAVERSAL}' produced stderr: ${CAPTURED_STDERR}" ;;
+  esac
+  [ -e "${NVM_DIR}/alias/${TRAVERSAL}" ] || die "'nvm unalias ${TRAVERSAL}' removed the file"
+done
+
+printf 'v1.2.3\n' > "${NVM_DIR}/alias/a\b..c" || die 'could not write the alias'
+nvm unalias 'a\b..c' >/dev/null || die 'a backslash that does not separate a `..` component should be allowed'
+[ ! -e "${NVM_DIR}/alias/a\b..c" ] || die 'the alias was not removed'

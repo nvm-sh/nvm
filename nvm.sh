@@ -545,7 +545,7 @@ nvm_is_version_installed() {
   # layout; those, io.js, and Windows binaries fall through to the full lookup
   # below, which also rejects path traversal.
   case "/${1}/" in
-    */../* | /v0.[0-9].* | /v0.1[01].* | /0.[0-9].* | /0.1[01].*) ;;
+    *[/\\]..[/\\]* | /v0.[0-9].* | /v0.1[01].* | /0.[0-9].* | /0.1[01].*) ;;
     *)
       if [ -x "${NVM_DIR}/versions/node/${1}/bin/node" ]; then
         return 0
@@ -1369,7 +1369,7 @@ nvm_version_path() {
   local NVM_VERSION
   NVM_VERSION="${1-}"
   case "/${NVM_VERSION}/" in
-    */../*)
+    *[/\\]..[/\\]*)
       nvm_err "invalid version: ${NVM_VERSION}"
       return 3
     ;;
@@ -2149,9 +2149,10 @@ nvm_make_alias() {
     nvm_err "an alias target version is required"
     return 2
   fi
-  # slashes are legal (eg `lts/iron`), but a `..` component would escape the alias dir
+  # slashes are legal (eg `lts/iron`), but a `..` component would escape the alias dir,
+  # and Cygwin and MSYS2 also separate components with a backslash
   case "/${ALIAS}/" in
-    */../*)
+    *[/\\]..[/\\]*)
       nvm_err "invalid alias name: ${ALIAS}"
       return 3
     ;;
@@ -2256,7 +2257,7 @@ nvm_alias() {
   # slashes are legal (eg `lts/iron`), but a `..` component would read outside
   # the alias dir; `nvm_make_alias` rejects the same shape on the write side
   case "/${NVM_ALIAS}/" in
-    */../*)
+    *[/\\]..[/\\]*)
       nvm_err "invalid alias name: ${NVM_ALIAS}"
       return 3
     ;;
@@ -7506,6 +7507,13 @@ nvm() {
         nvm_err 'Aliases in subdirectories are not supported.'
         return 1
       fi
+      # Cygwin and MSYS2 also separate path components with a backslash
+      case "/${1-}/" in
+        *[/\\]..[/\\]*)
+          nvm_err "invalid alias name: ${1-}"
+          return 3
+        ;;
+      esac
 
       local NVM_IOJS_PREFIX
       local NVM_NODE_PREFIX

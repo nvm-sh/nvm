@@ -1,0 +1,30 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { printf '%s\n' "$*"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}/alias/lts" || die 'could not create the alias dir'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+for TRAVERSAL in '..\..\outside' '..\../outside' 'lts\..\..\outside' '..\'; do
+  try_err nvm_make_alias "${TRAVERSAL}" v1.2.3
+  [ "${CAPTURED_EXIT_CODE}" = 3 ] || die "'nvm_make_alias ${TRAVERSAL}' exited with ${CAPTURED_EXIT_CODE}, expected 3"
+  case "${CAPTURED_STDERR}" in
+    *"invalid alias name: ${TRAVERSAL}"*) ;;
+    *) die "'nvm_make_alias ${TRAVERSAL}' produced stderr: ${CAPTURED_STDERR}" ;;
+  esac
+  [ ! -e "${NVM_DIR}/alias/${TRAVERSAL}" ] || die "'nvm_make_alias ${TRAVERSAL}' wrote an alias"
+done
+
+nvm_make_alias 'a\b..c' v1.2.3 || die 'a backslash that does not separate a `..` component should be allowed'
+[ "$(cat "${NVM_DIR}/alias/a\b..c")" = v1.2.3 ] || die 'the alias was not written'

@@ -1,0 +1,23 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { printf '%s\n' "$*"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+# Cygwin and MSYS2 resolve a backslash-separated `..`; elsewhere, a directory with that literal name stands in for its target.
+for BAD_VERSION in '..\..\..\project' 'v20.0.0\..\..\..\project'; do
+  mkdir -p "${NVM_DIR}/versions/node/${BAD_VERSION}/bin" || die 'could not create the fake node directory'
+  printf '#!/bin/sh\n' > "${NVM_DIR}/versions/node/${BAD_VERSION}/bin/node" || die 'could not write the fake node'
+  chmod +x "${NVM_DIR}/versions/node/${BAD_VERSION}/bin/node" || die 'could not make the fake node executable'
+  ! nvm_is_version_installed "${BAD_VERSION}" || die "'${BAD_VERSION}' should not count as installed"
+done

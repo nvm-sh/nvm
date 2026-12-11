@@ -1,0 +1,19 @@
+#!/bin/sh
+
+die() { printf '%s\n' "$*"; exit 1; }
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+for BAD_VERSION in '..\..\outside' 'v1.2.3\..\..\..' '..\../outside' '..\'; do
+  try_err nvm_version_path "${BAD_VERSION}"
+  [ "${CAPTURED_EXIT_CODE}" = 3 ] || die "'nvm_version_path ${BAD_VERSION}' exited with ${CAPTURED_EXIT_CODE}, expected 3"
+  [ -z "${CAPTURED_STDOUT}" ] || die "'nvm_version_path ${BAD_VERSION}' produced output: ${CAPTURED_STDOUT}"
+  case "${CAPTURED_STDERR}" in
+    *"invalid version: ${BAD_VERSION}"*) ;;
+    *) die "'nvm_version_path ${BAD_VERSION}' produced stderr: ${CAPTURED_STDERR}" ;;
+  esac
+done
