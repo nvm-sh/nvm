@@ -1,0 +1,77 @@
+#!/bin/sh
+
+TMP_DIR=''
+cleanup () {
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+}
+
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TMP_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}/alias" || die 'could not create alias dir'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG NVM_SYMLINK_CURRENT
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+# Prefix validation is unrelated to version-category selection.
+nvm_die_on_prefix() { return 0; }
+
+for VERSION in v20.19.0 v22.11.0 v24.0.0 v24.11.0 v26.12.1; do
+  make_fake_node "${VERSION}" || die "fake node ${VERSION} could not be made"
+done
+row () {
+  printf '%s\t2024-01-01\tsrc\t-\t-\t-\t-\t-\t-\t%s\t-\n' "$1" "$2"
+}
+{ row v26.12.1 -; row v24.11.0 Krypton; row v24.0.0 -; row v22.11.0 Jod; row v20.19.0 Iron; } | nvm_record_lts_status || die 'could not record LTS status'
+
+nvm alias default --lts node >/dev/null 2>&1 || die 'could not create default LTS alias'
+nvm alias nested default >/dev/null 2>&1 || die 'could not create nested alias'
+nvm alias work --lts=jod 22 >/dev/null 2>&1 || die 'could not create codename alias'
+
+# An alias's LTS selection overrides default categories, just like `nvm use --lts`.
+set +x
+NVM_ONLY='non-lts'
+export NVM_ONLY
+nvm alias default --lts node >/dev/null 2>&1 || die 'could not create LTS alias with non-LTS defaults'
+[ "_$(nvm version default)" = '_v24.11.0' ] || die 'default alias should resolve to v24.11.0'
+[ "_$(nvm version nested)" = '_v24.11.0' ] || die 'nested alias should resolve to v24.11.0'
+[ "_$(nvm version work)" = '_v22.11.0' ] || die 'codename alias should resolve to v22.11.0'
+
+# An explicit category filter must still exclude LTS, including through alias chains.
+for ALIAS in default nested work; do
+  try nvm version --only=non-lts "${ALIAS}"
+  [ "_${CAPTURED_EXIT_CODE}" = '_3' ] || die "${ALIAS}: expected exit 3, got ${CAPTURED_EXIT_CODE}"
+  [ "_${CAPTURED_STDOUT}" = '_N/A' ] || die "${ALIAS}: expected N/A, got ${CAPTURED_STDOUT}"
+done
+[ "_$(nvm version --only=lts default)" = '_v24.11.0' ] || die 'explicit LTS selection should resolve default'
+nvm use --silent v26.12.1 || die 'could not activate non-LTS version'
+EXPECTED_ERROR='N/A: version "default -> v24.11.0" is installed, but excluded by the selected version categories (non-lts).
+
+Include its category with `--only=<categories>`, or in `$NVM_ONLY`.'
+USE_EXIT_CODE=0
+nvm use --only=non-lts default 2> "${TMP_DIR}/use-error" || USE_EXIT_CODE=$?
+[ "_${USE_EXIT_CODE}" = '_3' ] || die "expected use to exit 3, got ${USE_EXIT_CODE}"
+[ "$(cat "${TMP_DIR}/use-error")" = "${EXPECTED_ERROR}" ] || die 'unexpected use diagnostic'
+[ "_$(nvm current)" = '_v26.12.1' ] || die 'rejected use changed the active version'
+try_err nvm uninstall --only=non-lts default
+[ "_${CAPTURED_EXIT_CODE}" = '_1' ] || die "expected uninstall to exit 1, got ${CAPTURED_EXIT_CODE}"
+[ "${CAPTURED_STDERR}" = "${EXPECTED_ERROR}" ] || die 'unexpected uninstall diagnostic'
+nvm_is_version_installed v24.11.0 || die 'rejected uninstall removed the LTS version'
+
+nvm use --silent default || die 'could not activate default LTS alias'
+[ "_$(nvm current)" = '_v24.11.0' ] || die 'default alias activated the wrong version'
+nvm deactivate >/dev/null 2>&1 || die 'could not deactivate nvm'
+nvm_auto use || die 'automatic activation failed'
+[ "_$(nvm current)" = '_v24.11.0' ] || die 'automatic activation selected the wrong version'
+[ "_$(nvm version node)" = '_v26.12.1' ] || die 'LTS override leaked into the node alias'
+[ "_${NVM_ONLY}" = '_non-lts' ] || die 'NVM_ONLY changed'
+[ -z "${NVM_ONLY_SELECTED-}" ] || die 'NVM_ONLY_SELECTED leaked'

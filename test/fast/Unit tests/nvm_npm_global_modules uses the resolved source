@@ -15,6 +15,7 @@ set -- --no-use
 set --
 \. ../../common.sh || die 'could not source common.sh'
 
+nvm_is_version_installed() { [ "$1" = v24.11.0 ]; }
 nvm_use_resolved_version() {
   printf '%s\n' "$@" > "${TEST_DIR}/activation" || return 1
   printf '%s\n' "${NVM_SYMLINK_CURRENT-}" > "${TEST_DIR}/symlink-setting" || return 1
@@ -50,6 +51,19 @@ v24.11.0
 -g
 --depth=0' ] || die 'npm was not queried'
 
+# Preserve usable package rows even when npm list reports dependency problems.
+(
+  # shellcheck disable=SC3040
+  if (set -o pipefail) 2>/dev/null; then
+    # shellcheck disable=SC3040
+    set -o pipefail
+  fi
+  MOCK_NPM_STATUS=1
+  try nvm_npm_global_modules v24.11.0 --resolved
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || die 'npm list failure discarded its package rows'
+  [ "${CAPTURED_STDOUT}" = 'example@1.0.0 //// ' ] || die 'lost usable package rows'
+) || die 'package listing regression failed'
+
 try nvm_npm_global_modules system --resolved
 [ "${CAPTURED_EXIT_CODE}" = 0 ] || die 'system activation failed'
 [ "$(cat "${TEST_DIR}/activation")" = 'use
@@ -59,3 +73,15 @@ try nvm_npm_global_modules 'lts/*'
 [ "${CAPTURED_EXIT_CODE}" = 0 ] || die 'selector activation failed'
 [ "$(cat "${TEST_DIR}/activation")" = 'use
 lts/*' ] || die 'ordinary selector behavior changed'
+
+rm -f "${TEST_DIR}/npm" || die 'could not clear npm record'
+MOCK_STATUS=11
+try nvm_npm_global_modules v24.11.0 --resolved
+[ "${CAPTURED_EXIT_CODE}" = 11 ] || die 'resolved activation failure was not propagated'
+[ ! -e "${TEST_DIR}/npm" ] || die 'npm was queried after activation failed'
+
+MOCK_STATUS=0
+try_err nvm_npm_global_modules v99.0.0 --resolved
+[ "${CAPTURED_EXIT_CODE}" = 3 ] || die 'missing resolved source was not rejected'
+[ "${CAPTURED_STDERR}" = "Version 'v99.0.0' is not installed." ] || die 'unexpected missing-version diagnostic'
+[ ! -e "${TEST_DIR}/npm" ] || die 'npm was queried for a missing source'

@@ -1,0 +1,138 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TEST_DIR}/nvm"
+HOME="${TEST_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}/alias" "${HOME}" "${TEST_DIR}/project" || die 'could not create fixture directories'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG NVM_SYMLINK_CURRENT NVM_MIN NVM_INSTALL_THIRD_PARTY_HOOK NVM_NO_SOURCE_FALLBACK
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+cd "${TEST_DIR}/project" || die 'could not enter test project'
+NVM_INSTALL_LOCK_TIMEOUT=1
+NVM_INSTALL_LOCK_STALE=0
+
+nvm_die_on_prefix() { return 0; }
+nvm_find_nvmrc() { :; }
+nvm_has_executable() { [ "$1" = curl ]; }
+nvm_download() { nvm_err 'unexpected download'; return 1; }
+
+for VERSION in v22.11.0 v24.11.0 v26.12.1; do
+  make_fake_node "${VERSION}" || die "fake node ${VERSION} could not be made"
+done
+row () {
+  printf '%s\t2024-01-01\tsrc\t-\t-\t-\t-\t-\t-\t%s\t-\n' "$1" "$2"
+}
+{ row v26.12.1 -; row v24.11.0 Krypton; row v22.11.0 Jod; } | nvm_record_lts_status || die 'could not record LTS status'
+nvm alias default --lts node >/dev/null || die 'could not create default LTS alias'
+nvm alias v24.11.0 v22.11.0 >/dev/null || die 'could not create version-named alias'
+
+NVM_ONLY='non-lts'
+export NVM_ONLY
+[ "$(nvm version default)" = v24.11.0 ] || die 'default did not select the LTS source'
+[ "$(nvm version --only=lts v24.11.0)" = v22.11.0 ] || die 'version-named alias fixture did not redirect lookup'
+NVM_SYMLINK_CURRENT=true
+readonly NVM_SYMLINK_CURRENT
+export NVM_SYMLINK_CURRENT
+nvm use --silent v26.12.1 || die 'could not activate target version'
+[ "$(readlink "${NVM_DIR}/current")" = "$(nvm_version_path v26.12.1)" ] || die 'could not establish target symlink'
+LIST_CALLS="${TEST_DIR}/list-calls"
+
+npm () {
+  case "$1" in
+    --version) echo '10.0.0' ;;
+    list)
+      [ "$*" = 'list -g --depth=0' ] || return 1
+      printf '%s\n' "$(node -v)" >> "${LIST_CALLS}" || return 1
+      printf '%s\n' '/fake/lib' '- (empty)'
+    ;;
+    *) return 1 ;;
+  esac
+}
+
+assert_source () {
+  [ "$(cat "${LIST_CALLS}")" = v24.11.0 ] || die 'npm list did not use the selected LTS source exactly once'
+  [ "$(nvm current)" = "$1" ] || die 'the target version changed'
+  [ "$(readlink "${NVM_DIR}/current")" = "$(nvm_version_path "$1")" ] || die 'the current symlink no longer points to the target'
+  [ "${NVM_SYMLINK_CURRENT}" = true ] || die 'the symlink setting changed'
+  [ "${NVM_ONLY}" = non-lts ] || die 'default categories changed'
+  [ -z "${NVM_ONLY_SELECTED-}" ] || die 'selected categories leaked'
+  rm -f "${LIST_CALLS}" || die 'could not reset npm list records'
+}
+
+# Direct helper, public command, and both install paths carry the same source.
+nvm_reinstall_packages v24.11.0 >/dev/null || die 'resolved package migration failed'
+assert_source v26.12.1
+nvm reinstall-packages default >/dev/null || die 'stored LTS alias migration failed'
+assert_source v26.12.1
+
+set +x
+STATUS=0
+nvm reinstall-packages --only=non-lts default > /dev/null 2> "${TEST_DIR}/reinstall-error" || STATUS=$?
+[ "${STATUS}" = 3 ] || die 'explicit non-LTS filter should reject the source'
+case "$(cat "${TEST_DIR}/reinstall-error")" in
+  *'excluded by the selected version categories (non-lts)'*) ;;
+  *) die 'unexpected rejection diagnostic' ;;
+esac
+[ ! -e "${LIST_CALLS}" ] || die 'npm list ran for an excluded source'
+[ "$(nvm current)" = v26.12.1 ] || die 'rejected migration changed the active version'
+
+nvm install --offline --skip-default-packages --reinstall-packages-from=default v26.12.1 >/dev/null || die 'already-installed migration failed'
+assert_source v26.12.1
+
+try_err nvm install --offline --only=non-lts --skip-default-packages --reinstall-packages-from=default v26.12.1
+[ "${CAPTURED_EXIT_CODE}" = 5 ] || die 'install should reject an explicitly excluded source'
+case "${CAPTURED_STDERR}" in
+  *'excluded by the selected version categories (non-lts)'*) ;;
+  *) die 'unexpected install rejection diagnostic' ;;
+esac
+[ ! -e "${LIST_CALLS}" ] || die 'install queried an excluded source'
+
+nvm_ls_remote() {
+  [ "$1" = 25 ] || return 3
+  nvm_echo v25.0.0
+}
+nvm_ls_remote_iojs() { nvm_echo 'N/A'; return 3; }
+nvm_binary_available() { return 0; }
+install_runtime() {
+  [ "$3" = v25.0.0 ] || return 1
+  make_fake_node "$3"
+}
+nvm_install_binary() { install_runtime "$@"; }
+nvm_install_source() { install_runtime "$@"; }
+nvm install -j 1 --skip-default-packages --reinstall-packages-from=default 25 >/dev/null || die 'fresh-install migration failed'
+assert_source v25.0.0
+
+# Upstream install activation must keep the LTS target selected by the alias.
+nvm install --offline --skip-default-packages default >/dev/null || die 'offline LTS alias installation failed'
+[ "$(nvm current)" = v24.11.0 ] || die 'offline installation activated the wrong version'
+[ ! -e "${LIST_CALLS}" ] || die 'unexpected package listing during installation'
+
+# A source that cannot be listed fails the migration instead of migrating nothing.
+nvm_die_on_prefix() { return 10; }
+try nvm_reinstall_packages v22.11.0
+[ "${CAPTURED_EXIT_CODE}" = 11 ] || die "an unlistable source should fail the migration; got ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDOUT}" in
+  *'No installed global packages found'*) die 'an unlistable source was migrated as empty' ;;
+esac
+[ ! -e "${LIST_CALLS}" ] || die 'npm list ran for a source that failed to activate'
+nvm_die_on_prefix() { return 0; }
+
+# A partial version that resolves to the active version is rejected.
+nvm use --silent v26.12.1 || die 'could not reactivate the target version'
+try_err nvm reinstall-packages 26
+[ "${CAPTURED_EXIT_CODE}" = 2 ] || die "reinstalling from the active version should fail; got ${CAPTURED_EXIT_CODE}"
+[ "${CAPTURED_STDERR}" = 'Can not reinstall packages from the current version of node.' ] || die "unexpected diagnostic: ${CAPTURED_STDERR}"
+[ ! -e "${LIST_CALLS}" ] || die 'npm list ran for the active version'

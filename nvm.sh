@@ -1466,6 +1466,11 @@ nvm_version() {
     esac
     NVM_PATTERN="${NVM_PATTERN#* }"
   done
+  # A stored LTS selection overrides default categories, but not an explicit `--only`.
+  # The recorded LTS filter below still selects only matching LTS versions.
+  if [ -n "${NVM_LTS_FILTER}" ] && [ -z "${NVM_ONLY_ALIAS}" ] && [ "${NVM_ONLY_FLAG_COUNT:-0}" -eq 0 ]; then
+    NVM_ONLY_ALIAS='lts,non-lts'
+  fi
   # like `nvm_resolve_alias`, these flags replace those of an alias they precede
   if [ -n "${NVM_LTS_FILTER}${NVM_ONLY_ALIAS}" ]; then
     local NVM_FLAGGED_TARGET
@@ -4888,13 +4893,24 @@ nvm_npm_global_modules() {
   local VERSION
   VERSION="$1"
   # npm's tree drawing becomes ASCII before reaching a variable: dash 0.5.13.5 on arm64 corrupts it
+  local NVM_NPM_LIST_STATUS
+  NVM_NPM_LIST_STATUS=0
   NPMLIST=$(
     if [ "${2-}" = '--resolved' ] && [ "${VERSION}" != 'system' ]; then
+      if ! nvm_is_version_installed "${VERSION}"; then
+        nvm_err "Version '${VERSION}' is not installed."
+        exit 3
+      fi
       nvm_use_resolved_version --no-symlink "${VERSION}" 1
     else
       nvm use "${VERSION}"
-    fi >/dev/null && nvm_npm list -g --depth=0 2>/dev/null | command sed -e '1d' -e '/UNMET PEER DEPENDENCY/d' -e 's/^[^[:alnum:]@(]*\([[:alnum:]@(]\)/- \1/'
-  )
+    fi >/dev/null || exit $?
+    # npm list can emit a usable tree before reporting dependency problems.
+    { nvm_npm list -g --depth=0 2>/dev/null || :; } | command sed -e '1d' -e '/UNMET PEER DEPENDENCY/d' -e 's/^[^[:alnum:]@(]*\([[:alnum:]@(]\)/- \1/'
+  ) || NVM_NPM_LIST_STATUS=$?
+  if [ "${2-}" = '--resolved' ] && [ "${NVM_NPM_LIST_STATUS}" -ne 0 ]; then
+    return "${NVM_NPM_LIST_STATUS}"
+  fi
 
   local INSTALLS
   INSTALLS=$(nvm_echo "${NPMLIST}" | command sed -e '/ -> / d' -e '/\(empty\)/ d' -e 's/^.* \(.*@[^ ]*\).*/\1/' -e '/^npm@[^ ]*.*$/ d' -e '/^corepack@[^ ]*.*$/ d' | command xargs)
@@ -4903,6 +4919,65 @@ nvm_npm_global_modules() {
   LINKS="$(nvm_echo "${NPMLIST}" | command sed -n 's/.* -> \(.*\)/\1/ p')"
 
   nvm_echo "${INSTALLS} //// ${LINKS}"
+}
+
+# The caller has already selected the source version.
+nvm_reinstall_packages() {
+  local NVM_VERSION
+  NVM_VERSION="${1-}"
+  if [ "${NVM_VERSION}" = "$(nvm_ls_current)" ]; then
+    nvm_err 'Can not reinstall packages from the current version of node.'
+    return 2
+  fi
+
+  local NVM_NPMLIST
+  NVM_NPMLIST="$(nvm_npm_global_modules "${NVM_VERSION}" --resolved)" || return $?
+  local NVM_INSTALLS
+  local NVM_LINKS
+  NVM_INSTALLS="${NVM_NPMLIST%% //// *}"
+  NVM_LINKS="${NVM_NPMLIST##* //// }"
+
+  local NVM_REINSTALL_EXIT_CODE
+  NVM_REINSTALL_EXIT_CODE=''
+  nvm_echo "Reinstalling global packages from ${NVM_VERSION}..."
+  if [ -n "${NVM_INSTALLS}" ]; then
+    nvm_echo "${NVM_INSTALLS}" | (nvm_cd_root && command xargs npm install -g --quiet) || NVM_REINSTALL_EXIT_CODE=$?
+  else
+    nvm_echo "No installed global packages found..."
+  fi
+
+  nvm_echo "Linking global packages from ${NVM_VERSION}..."
+  if [ -n "${NVM_LINKS}" ]; then
+    (
+      set --
+      if nvm_is_zsh; then
+        setopt shwordsplit
+        set -- -q
+      fi
+      set -f; IFS='
+' # necessary to turn off variable expansion except for newlines
+      local NVM_LINK_EXIT_CODE
+      NVM_LINK_EXIT_CODE=0
+      for LINK in ${NVM_LINKS}; do
+        set +f; unset IFS # restore variable expansion
+        if [ -n "${LINK}" ]; then
+          case "${LINK}" in
+            '/'*) (nvm_cd "$@" "${LINK}" && npm link) ;;
+            *) (nvm_cd "$@" "$(nvm_npm root -g)/../${LINK}" && npm link)
+          esac || NVM_LINK_EXIT_CODE=$?
+        fi
+      done
+      exit "${NVM_LINK_EXIT_CODE}"
+    )
+  else
+    nvm_echo "No linked global packages found..."
+  fi
+  # Report a package installation failure even if linking succeeds.
+  NVM_REINSTALL_EXIT_CODE="${NVM_REINSTALL_EXIT_CODE:-$?}"
+  if [ "${NVM_REINSTALL_EXIT_CODE}" -ne 0 ]; then
+    nvm_err "Failed reinstalling global packages from ${NVM_VERSION}."
+    return "${NVM_REINSTALL_EXIT_CODE}"
+  fi
 }
 
 nvm_npmrc_bad_news_bears() {
@@ -6309,7 +6384,7 @@ nvm() {
             fi
           fi
           if [ $NVM_EXIT_CODE -eq 0 ] && [ -n "${NVM_REINSTALL_PACKAGES_FROM-}" ] && [ "_${NVM_REINSTALL_PACKAGES_FROM}" != "_N/A" ]; then
-            nvm reinstall-packages "--only=${NVM_ONLY_INSTALLED}" "${NVM_REINSTALL_PACKAGES_FROM}"
+            nvm_reinstall_packages "${NVM_REINSTALL_PACKAGES_FROM}"
             NVM_EXIT_CODE=$?
           fi
         fi
@@ -6447,7 +6522,7 @@ nvm() {
             fi
           fi
           if [ $NVM_EXIT_CODE -eq 0 ] && [ -n "${NVM_REINSTALL_PACKAGES_FROM-}" ] && [ "_${NVM_REINSTALL_PACKAGES_FROM}" != "_N/A" ]; then
-            nvm reinstall-packages "--only=${NVM_ONLY_INSTALLED}" "${NVM_REINSTALL_PACKAGES_FROM}"
+            nvm_reinstall_packages "${NVM_REINSTALL_PACKAGES_FROM}"
             NVM_EXIT_CODE=$?
           fi
         else
@@ -7486,7 +7561,7 @@ nvm() {
       local NVM_ONLY_SELECTED
       NVM_ONLY_SELECTED="${NVM_ONLY_RESOLVED}"
 
-      if [ "${NVM_PROVIDED_VERSION}" = "$(nvm_ls_current)" ] || [ "$(nvm_version "${NVM_PROVIDED_VERSION}" ||:)" = "$(nvm_ls_current)" ]; then
+      if [ "${NVM_PROVIDED_VERSION}" = "$(nvm_ls_current)" ]; then
         nvm_err 'Can not reinstall packages from the current version of node.'
         return 2
       fi
@@ -7507,54 +7582,7 @@ nvm() {
         fi
       fi
 
-      local NVM_NPMLIST
-      NVM_NPMLIST="$(nvm_npm_global_modules "${NVM_VERSION}" --resolved)"
-      local NVM_INSTALLS
-      local NVM_LINKS
-      NVM_INSTALLS="${NVM_NPMLIST%% //// *}"
-      NVM_LINKS="${NVM_NPMLIST##* //// }"
-
-      local NVM_REINSTALL_EXIT_CODE
-      NVM_REINSTALL_EXIT_CODE=''
-      nvm_echo "Reinstalling global packages from ${NVM_VERSION}..."
-      if [ -n "${NVM_INSTALLS}" ]; then
-        nvm_echo "${NVM_INSTALLS}" | (nvm_cd_root && command xargs npm install -g --quiet) || NVM_REINSTALL_EXIT_CODE=$?
-      else
-        nvm_echo "No installed global packages found..."
-      fi
-
-      nvm_echo "Linking global packages from ${NVM_VERSION}..."
-      if [ -n "${NVM_LINKS}" ]; then
-        (
-          set --
-          if nvm_is_zsh; then
-            setopt shwordsplit
-            set -- -q
-          fi
-          set -f; IFS='
-' # necessary to turn off variable expansion except for newlines
-          local NVM_LINK_EXIT_CODE
-          NVM_LINK_EXIT_CODE=0
-          for LINK in ${NVM_LINKS}; do
-            set +f; unset IFS # restore variable expansion
-            if [ -n "${LINK}" ]; then
-              case "${LINK}" in
-                '/'*) (nvm_cd "$@" "${LINK}" && npm link) ;;
-                *) (nvm_cd "$@" "$(nvm_npm root -g)/../${LINK}" && npm link)
-              esac || NVM_LINK_EXIT_CODE=$?
-            fi
-          done
-          exit "${NVM_LINK_EXIT_CODE}"
-        )
-      else
-        nvm_echo "No linked global packages found..."
-      fi
-      # Report a package installation failure even if linking succeeds.
-      NVM_REINSTALL_EXIT_CODE="${NVM_REINSTALL_EXIT_CODE:-$?}"
-      if [ "${NVM_REINSTALL_EXIT_CODE}" -ne 0 ]; then
-        nvm_err "Failed reinstalling global packages from ${NVM_VERSION}."
-        return "${NVM_REINSTALL_EXIT_CODE}"
-      fi
+      nvm_reinstall_packages "${NVM_VERSION}"
     ;;
     "clear-cache")
       command rm -f "${NVM_DIR}/v*" "$(nvm_version_dir)" 2>/dev/null
@@ -7682,7 +7710,7 @@ nvm() {
         nvm_version_path nvm_alias_path nvm_version_dir \
         nvm_find_nvmrc nvm_find_up nvm_find_project_dir nvm_tree_contains_path \
         nvm_version_greater nvm_version_greater_than_or_equal_to \
-        nvm_print_npm_version nvm_install_latest_npm nvm_npm_global_modules \
+        nvm_print_npm_version nvm_install_latest_npm nvm_npm_global_modules nvm_reinstall_packages \
         nvm_has_system_node nvm_has_system_iojs \
         nvm_download nvm_get_latest nvm_has nvm_has_executable nvm_executable_path nvm_install_default_packages nvm_get_default_packages \
         nvm_curl_use_compression nvm_curl_version \
