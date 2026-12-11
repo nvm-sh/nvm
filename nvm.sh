@@ -7915,7 +7915,14 @@ nvm_auto() {
             return 0
           fi
         elif nvm_rc_version 3>/dev/null >/dev/null 2>&1; then
+          local NVM_AUTO_USE_STATUS
           nvm use --silent >/dev/null
+          NVM_AUTO_USE_STATUS=$?
+          case "${NVM_AUTO_USE_STATUS}" in
+            # these fail before activating anything, so rerunning without --silent only reports why
+            3 | 8 | 127) nvm use >/dev/null ;;
+          esac
+          return "${NVM_AUTO_USE_STATUS}"
         fi
       else
         nvm use --silent --only=alpha,lts,non-lts,iojs "${NVM_CURRENT}" >/dev/null

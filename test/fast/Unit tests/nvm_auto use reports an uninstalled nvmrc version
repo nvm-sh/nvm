@@ -1,0 +1,60 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+HOME="${TEST_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}/alias" "${HOME}" "${TEST_DIR}/project" || die 'could not create test directories'
+unset NVM_ONLY NVM_ONLY_SELECTED
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+cd "${TEST_DIR}/project" || die 'could not cd to the project directory'
+
+set_nvmrc() {
+  nvm deactivate >/dev/null 2>&1
+  printf '%s\n' "$1" > .nvmrc || die 'could not write .nvmrc'
+}
+
+set_nvmrc v999.0.0
+try_err nvm_auto use
+[ "${CAPTURED_EXIT_CODE}" = 3 ] || die "an uninstalled version should exit 3; got ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDERR}" in
+  *'N/A: version "v999.0.0" is not yet installed.'*'You need to run `nvm install` to install and use the node version specified in `.nvmrc`.'*) ;;
+  *) die "an uninstalled version should be reported; got >${CAPTURED_STDERR}<" ;;
+esac
+
+nvm_make_alias loopy loopy || die 'could not make the looping alias'
+set_nvmrc loopy
+try_err nvm_auto use
+[ "${CAPTURED_EXIT_CODE}" = 8 ] || die "a looping alias should exit 8; got ${CAPTURED_EXIT_CODE}"
+[ "${CAPTURED_STDERR}" = 'The alias "loopy" leads to an infinite loop. Aborting.' ] || die "a looping alias should be reported as one; got >${CAPTURED_STDERR}<"
+
+make_fake_node v998.0.0 || die 'could not make the fake node'
+set_nvmrc v998.0.0
+
+# a failure that --silent doesn't hide is reported once, with its own exit code
+NPM_CONFIG_PREFIX=/nonexistent
+export NPM_CONFIG_PREFIX
+try_err nvm_auto use
+unset NPM_CONFIG_PREFIX
+[ "${CAPTURED_EXIT_CODE}" = 11 ] || die "an incompatible npm prefix should exit 11; got ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDERR}" in
+  *'NPM_CONFIG_PREFIX'*'NPM_CONFIG_PREFIX'*'NPM_CONFIG_PREFIX'*) die "an incompatible npm prefix was reported twice: >${CAPTURED_STDERR}<" ;;
+  *'is not compatible with the "NPM_CONFIG_PREFIX" environment variable'*) ;;
+  *) die "an incompatible npm prefix should be reported; got >${CAPTURED_STDERR}<" ;;
+esac
+
+nvm deactivate >/dev/null 2>&1
+nvm_auto use 2> "${TEST_DIR}/stderr" || die "an installed version should be used; got $?"
+[ ! -s "${TEST_DIR}/stderr" ] || die "using an installed version should be silent; got >$(cat "${TEST_DIR}/stderr")<"
+[ "$(nvm current)" = v998.0.0 ] || die "the installed version was not used; got $(nvm current)"
