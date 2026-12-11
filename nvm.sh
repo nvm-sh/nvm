@@ -543,9 +543,9 @@ nvm_is_version_installed() {
   # version comparison inside it) and `nvm_get_os` on shell startup. Versions
   # below `v0.12` are skipped, since they must not count from the modern
   # layout; those, io.js, and Windows binaries fall through to the full lookup
-  # below, which also rejects path traversal.
-  case "/${1}/" in
-    *[/\\]..[/\\]* | /v0.[0-9].* | /v0.1[01].* | /0.[0-9].* | /0.1[01].*) ;;
+  # below, which also rejects a path in place of a version.
+  case "${1}" in
+    */* | *\\* | . | .. | v0.[0-9].* | v0.1[01].* | 0.[0-9].* | 0.1[01].*) ;;
     *)
       if [ -x "${NVM_DIR}/versions/node/${1}/bin/node" ]; then
         return 0
@@ -1368,8 +1368,9 @@ nvm_alias_path() {
 nvm_version_path() {
   local NVM_VERSION
   NVM_VERSION="${1-}"
-  case "/${NVM_VERSION}/" in
-    *[/\\]..[/\\]*)
+  # a version names one directory; Cygwin and MSYS2 also separate path components with a backslash
+  case "${NVM_VERSION}" in
+    */* | *\\* | . | ..)
       nvm_err "invalid version: ${NVM_VERSION}"
       return 3
     ;;

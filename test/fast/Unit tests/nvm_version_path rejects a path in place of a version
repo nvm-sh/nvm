@@ -1,0 +1,22 @@
+#!/bin/sh
+
+die() { printf '%s\n' "$*"; exit 1; }
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+for BAD_VERSION in 'v20.0.0/lib/node_modules/foo' . .. 'v20.0.0/' '/v20.0.0' 'v20.0.0\lib\node_modules\foo' 'iojs-v3.3.1/x'; do
+  try_err nvm_version_path "${BAD_VERSION}"
+  [ "${CAPTURED_EXIT_CODE}" = 3 ] || die "'nvm_version_path ${BAD_VERSION}' exited with ${CAPTURED_EXIT_CODE}, expected 3"
+  [ -z "${CAPTURED_STDOUT}" ] || die "'nvm_version_path ${BAD_VERSION}' produced output: ${CAPTURED_STDOUT}"
+  case "${CAPTURED_STDERR}" in
+    *"invalid version: ${BAD_VERSION}"*) ;;
+    *) die "'nvm_version_path ${BAD_VERSION}' produced stderr: ${CAPTURED_STDERR}" ;;
+  esac
+done
+
+[ "$(nvm_version_path v20.0.0)" = "${NVM_DIR}/versions/node/v20.0.0" ] || die "'nvm_version_path v20.0.0' produced $(nvm_version_path v20.0.0)"
+[ "$(nvm_version_path iojs-v3.3.1)" = "${NVM_DIR}/versions/io.js/v3.3.1" ] || die "'nvm_version_path iojs-v3.3.1' produced $(nvm_version_path iojs-v3.3.1)"

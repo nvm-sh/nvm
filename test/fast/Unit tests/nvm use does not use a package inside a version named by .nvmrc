@@ -1,0 +1,40 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { printf '%s\n' "$*"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+HOME="${TEST_DIR}/home"
+export NVM_DIR HOME
+unset NVM_ONLY NVM_ONLY_SELECTED
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+VERSION_PATH="${NVM_DIR}/versions/node/v20.0.0"
+mkdir -p "${HOME}" "${VERSION_PATH}/bin" "${VERSION_PATH}/lib/node_modules" "${TEST_DIR}/repo/bin" "${TEST_DIR}/project" || die 'could not create test directories'
+printf '#!/bin/sh\necho v20.0.0\n' > "${VERSION_PATH}/bin/node" || die 'could not write node'
+# an `npm link`ed repo, with its own `bin/node` and `bin/npm`
+printf '#!/bin/sh\necho v99.0.0\n' > "${TEST_DIR}/repo/bin/node" || die 'could not write the repo node'
+printf '#!/bin/sh\n: > "%s"\n' "${TEST_DIR}/repo-npm-ran" > "${TEST_DIR}/repo/bin/npm" || die 'could not write the repo npm'
+chmod +x "${VERSION_PATH}/bin/node" "${TEST_DIR}/repo/bin/node" "${TEST_DIR}/repo/bin/npm" || die 'could not make the fixtures executable'
+ln -s "${TEST_DIR}/repo" "${VERSION_PATH}/lib/node_modules/foo" || die 'could not link the repo'
+
+cd "${TEST_DIR}/project" || die 'could not cd to the project'
+echo 'v20.0.0/lib/node_modules/foo' > .nvmrc || die 'could not write .nvmrc'
+
+ORIG_PATH="${PATH}"
+nvm use >/dev/null 2>&1
+EXIT_CODE=$?
+[ "${EXIT_CODE}" = 3 ] || die "expected exit code 3; got ${EXIT_CODE}"
+[ "${PATH}" = "${ORIG_PATH}" ] || die "PATH changed to ${PATH}"
+[ ! -e "${TEST_DIR}/repo-npm-ran" ] || die "the repo's npm ran"
+
+try nvm which
+[ "${CAPTURED_EXIT_CODE}" != 0 ] || die "'nvm which' should fail; got ${CAPTURED_STDOUT}"

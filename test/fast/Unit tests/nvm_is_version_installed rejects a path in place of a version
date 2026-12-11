@@ -1,0 +1,30 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { printf '%s\n' "$*"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+make_node() {
+  mkdir -p "${NVM_DIR}/versions/node/$1/bin" || die "could not create $1"
+  printf '#!/bin/sh\n' > "${NVM_DIR}/versions/node/$1/bin/node" || die "could not write $1's node"
+  chmod +x "${NVM_DIR}/versions/node/$1/bin/node" || die "could not make $1's node executable"
+}
+
+make_node v20.0.0
+nvm_is_version_installed v20.0.0 || die 'v20.0.0 should be installed'
+
+# a package directory inside an installed version, with its own `bin/node`
+for BAD_VERSION in 'v20.0.0/lib/node_modules/foo' .. 'v20.0.0\lib\node_modules\foo'; do
+  make_node "${BAD_VERSION}"
+  ! nvm_is_version_installed "${BAD_VERSION}" || die "'${BAD_VERSION}' should not count as installed"
+done
