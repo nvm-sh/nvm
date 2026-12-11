@@ -1,0 +1,40 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+HOME="${TEST_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}" "${HOME}" || die 'could not create test directories'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm_die_on_prefix() { return 0; }
+make_fake_node v20.0.0 || die 'could not make fake node v20.0.0'
+make_fake_node v22.0.0 || die 'could not make fake node v22.0.0'
+
+npm() {
+  case "$1" in
+    --version) echo '10.0.0' ;;
+    list) printf '%s\n' '/fake/lib' '- (empty)' ;;
+    *) return 1 ;;
+  esac
+}
+
+NVM_SYMLINK_CURRENT=true
+export NVM_SYMLINK_CURRENT
+nvm use --silent v22.0.0 || die 'could not activate the target version'
+[ "$(readlink "${NVM_DIR}/current")" = "$(nvm_version_path v22.0.0)" ] || die 'could not create the current symlink'
+
+nvm reinstall-packages v20.0.0 >/dev/null || die 'could not reinstall packages'
+[ "$(readlink "${NVM_DIR}/current")" = "$(nvm_version_path v22.0.0)" ] || die "the current symlink moved to $(readlink "${NVM_DIR}/current")"
+[ "$(nvm current)" = v22.0.0 ] || die 'the active version changed'

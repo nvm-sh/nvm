@@ -1,0 +1,50 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_SYMLINK_CURRENT
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm_die_on_prefix() { return 0; }
+make_fake_node v22.0.0 || die 'could not create source runtime'
+make_fake_node v24.0.0 || die 'could not create target runtime'
+NVM_SYMLINK_CURRENT=true
+readonly NVM_SYMLINK_CURRENT
+export NVM_SYMLINK_CURRENT
+
+# Normal activation still writes the symlink, including install activation.
+nvm_use_resolved_version v22.0.0 1 || die 'ordinary activation failed'
+[ "$(readlink "${NVM_DIR}/current")" = "$(nvm_version_path v22.0.0)" ] || die 'ordinary activation did not write the symlink'
+nvm_use_resolved_version --install v24.0.0 1 || die 'install activation failed'
+[ "$(readlink "${NVM_DIR}/current")" = "$(nvm_version_path v24.0.0)" ] || die 'install activation did not write the symlink'
+
+nvm_use_resolved_version --no-symlink v22.0.0 1 || die 'temporary activation failed'
+[ "$(node -v)" = v22.0.0 ] || die 'temporary activation selected the wrong runtime'
+[ "$(readlink "${NVM_DIR}/current")" = "$(nvm_version_path v24.0.0)" ] || die 'temporary activation changed the symlink'
+[ "${NVM_SYMLINK_CURRENT}" = true ] || die 'temporary activation changed the symlink setting'
+
+# Temporary activation retains ordinary use's prefix validation contract.
+nvm_die_on_prefix() {
+  printf '%s\n' "${4-}" > "${TEST_DIR}/prefix-version" || return 1
+  return 10
+}
+STATUS=0
+nvm_use_resolved_version --no-symlink v22.0.0 1 || STATUS=$?
+[ "${STATUS}" = 11 ] || die "expected prefix error 11, got ${STATUS}"
+[ -f "${TEST_DIR}/prefix-version" ] || die 'temporary activation skipped prefix validation'
+[ -z "$(cat "${TEST_DIR}/prefix-version")" ] || die 'temporary activation passed an install target to the npmrc check'
+[ "$(readlink "${NVM_DIR}/current")" = "$(nvm_version_path v24.0.0)" ] || die 'failed temporary activation changed the symlink'

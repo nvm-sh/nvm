@@ -4749,12 +4749,14 @@ nvm_install_source() {
 }
 
 nvm_use_resolved_version() {
-  local NVM_USE_INSTALL
-  NVM_USE_INSTALL=0
-  if [ "${1-}" = '--install' ]; then
-    NVM_USE_INSTALL=1
-    shift
-  fi
+  local NVM_USE_MODE
+  NVM_USE_MODE=''
+  case "${1-}" in
+    --install | --no-symlink)
+      NVM_USE_MODE="$1"
+      shift
+    ;;
+  esac
   local NVM_VERSION
   NVM_VERSION="${1-}"
   local NVM_SILENT
@@ -4768,7 +4770,7 @@ nvm_use_resolved_version() {
 
   local NVM_USE_INSTALL_VERSION
   NVM_USE_INSTALL_VERSION=''
-  if [ "${NVM_USE_INSTALL}" = 1 ]; then
+  if [ "${NVM_USE_MODE}" = '--install' ]; then
     NVM_USE_INSTALL_VERSION="${NVM_VERSION}"
     # recheck the install target without resolving it as an alias again
     if ! nvm_is_version_installed "${NVM_VERSION}"; then
@@ -4796,7 +4798,7 @@ nvm_use_resolved_version() {
   nvm_hash_reset
   export NVM_BIN="${NVM_VERSION_DIR}/bin"
   export NVM_INC="${NVM_VERSION_DIR}/include/node"
-  if [ "${NVM_SYMLINK_CURRENT-}" = true ]; then
+  if [ "${NVM_USE_MODE}" != '--no-symlink' ] && [ "${NVM_SYMLINK_CURRENT-}" = true ]; then
     command rm -f "${NVM_DIR}/current" && ln -s "${NVM_VERSION_DIR}" "${NVM_DIR}/current"
   fi
   local NVM_USE_OUTPUT
@@ -4886,7 +4888,13 @@ nvm_npm_global_modules() {
   local VERSION
   VERSION="$1"
   # npm's tree drawing becomes ASCII before reaching a variable: dash 0.5.13.5 on arm64 corrupts it
-  NPMLIST=$(nvm use "${VERSION}" >/dev/null && nvm_npm list -g --depth=0 2>/dev/null | command sed -e '1d' -e '/UNMET PEER DEPENDENCY/d' -e 's/^[^[:alnum:]@(]*\([[:alnum:]@(]\)/- \1/')
+  NPMLIST=$(
+    if [ "${2-}" = '--resolved' ] && [ "${VERSION}" != 'system' ]; then
+      nvm_use_resolved_version --no-symlink "${VERSION}" 1
+    else
+      nvm use "${VERSION}"
+    fi >/dev/null && nvm_npm list -g --depth=0 2>/dev/null | command sed -e '1d' -e '/UNMET PEER DEPENDENCY/d' -e 's/^[^[:alnum:]@(]*\([[:alnum:]@(]\)/- \1/'
+  )
 
   local INSTALLS
   INSTALLS=$(nvm_echo "${NPMLIST}" | command sed -e '/ -> / d' -e '/\(empty\)/ d' -e 's/^.* \(.*@[^ ]*\).*/\1/' -e '/^npm@[^ ]*.*$/ d' -e '/^corepack@[^ ]*.*$/ d' | command xargs)
@@ -7500,7 +7508,7 @@ nvm() {
       fi
 
       local NVM_NPMLIST
-      NVM_NPMLIST="$(nvm_npm_global_modules "${NVM_VERSION}")"
+      NVM_NPMLIST="$(nvm_npm_global_modules "${NVM_VERSION}" --resolved)"
       local NVM_INSTALLS
       local NVM_LINKS
       NVM_INSTALLS="${NVM_NPMLIST%% //// *}"

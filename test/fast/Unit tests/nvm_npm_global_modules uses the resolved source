@@ -1,0 +1,61 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm_use_resolved_version() {
+  printf '%s\n' "$@" > "${TEST_DIR}/activation" || return 1
+  printf '%s\n' "${NVM_SYMLINK_CURRENT-}" > "${TEST_DIR}/symlink-setting" || return 1
+  return "${MOCK_STATUS}"
+}
+nvm() {
+  printf '%s\n' "$@" > "${TEST_DIR}/activation" || return 1
+  return "${MOCK_STATUS}"
+}
+nvm_npm() {
+  printf '%s\n' "$@" > "${TEST_DIR}/npm" || return 1
+  printf '%s\n' '/fake/lib' '- example@1.0.0'
+  return "${MOCK_NPM_STATUS}"
+}
+
+MOCK_STATUS=0
+MOCK_NPM_STATUS=0
+NVM_SYMLINK_CURRENT=true
+readonly NVM_SYMLINK_CURRENT
+export NVM_SYMLINK_CURRENT
+set +x
+STATUS=0
+nvm_npm_global_modules v24.11.0 --resolved > "${TEST_DIR}/stdout" 2> "${TEST_DIR}/stderr" || STATUS=$?
+[ "${STATUS}" = 0 ] || die 'resolved activation failed'
+[ "$(cat "${TEST_DIR}/stdout")" = 'example@1.0.0 //// ' ] || die 'unexpected resolved package list'
+[ ! -s "${TEST_DIR}/stderr" ] || die 'unexpected resolved activation diagnostic'
+[ "$(cat "${TEST_DIR}/activation")" = '--no-symlink
+v24.11.0
+1' ] || die 'resolved activation did not use the exact version'
+[ "$(cat "${TEST_DIR}/symlink-setting")" = true ] || die 'temporary activation must not change the symlink setting'
+[ "${NVM_SYMLINK_CURRENT}" = true ] || die 'symlink setting changed in the caller'
+[ "$(cat "${TEST_DIR}/npm")" = 'list
+-g
+--depth=0' ] || die 'npm was not queried'
+
+try nvm_npm_global_modules system --resolved
+[ "${CAPTURED_EXIT_CODE}" = 0 ] || die 'system activation failed'
+[ "$(cat "${TEST_DIR}/activation")" = 'use
+system' ] || die 'system source did not use normal activation'
+
+try nvm_npm_global_modules 'lts/*'
+[ "${CAPTURED_EXIT_CODE}" = 0 ] || die 'selector activation failed'
+[ "$(cat "${TEST_DIR}/activation")" = 'use
+lts/*' ] || die 'ordinary selector behavior changed'
