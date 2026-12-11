@@ -111,53 +111,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # each line gets a pin, plus the newest setup-wsl offers for it; the
-        # newest only moves when the action's major does, so bumping the `uses:`
-        # ref below is what keeps this current
+        # Provision each distribution once per nvm installation method.
         wsl-distrib:
           - Debian-12
           - Debian-13
-        # - Alpine-3.17 # fails
           - Ubuntu-20.04
           - Ubuntu-24.04
           - Ubuntu-18.04
-        npm-node-version:
-          - '--lts'
-          - '21'
-          - '18'
-          - '16'
-          - '14'
-          - '12'
-          - '10'
-        exclude:
-          - wsl-distrib: Ubuntu-18.04
-            npm-node-version: '--lts'
-          - wsl-distrib: Ubuntu-18.04
-            npm-node-version: '21'
-          - wsl-distrib: Ubuntu-18.04
-            npm-node-version: '18'
-          # node v24+ doesn't work on WSL1 (exec format error)
-          - wsl-distrib: Debian-12
-            npm-node-version: '--lts'
-          - wsl-distrib: Debian-13
-            npm-node-version: '--lts'
-          - wsl-distrib: Ubuntu-20.04
-            npm-node-version: '--lts'
-          - wsl-distrib: Ubuntu-24.04
-            npm-node-version: '--lts'
+          - Alpine-3.17
+          - Alpine-3.23
         method:
           - ''
           - 'script'
+        include:
+          # Keep the existing version coverage and exclusions (Node v24+
+          # does not work on WSL1; Ubuntu 18.04 needs older binaries).
+          - node-versions: '21 18 16 14 12 10'
+          - wsl-distrib: Ubuntu-18.04
+            node-versions: '16 14 12 10'
+          - wsl-distrib: Alpine-3.17
+            node-versions: '--lts 21 18 16 14 12 11 10'
+          - wsl-distrib: Alpine-3.23
+            node-versions: '--lts 21 18 16 14 12 11 10'
     steps:
-      # For Ubuntu: `additional-packages` can't retry, so install in a separate step
-      - if: ${{ !startsWith(matrix.wsl-distrib, 'Debian') }}
-        uses: Vampire/setup-wsl@v7
+      # Install apt packages separately so Debian sources can be fixed first
+      # and Ubuntu's apt operations can be retried.
+      - uses: Vampire/setup-wsl@v7
         timeout-minutes: 3
         with:
           distribution: ${{ matrix.wsl-distrib }}
+          additional-packages: ${{ startsWith(matrix.wsl-distrib, 'Alpine') && 'bash git curl ca-certificates wget' || '' }}
       # Ubuntu's images already have these packages, so apt only upgrades them;
       # a slow mirror (25 kB/s has been seen) must not hold the job for that
-      - if: ${{ !startsWith(matrix.wsl-distrib, 'Debian') }}
+      - if: ${{ startsWith(matrix.wsl-distrib, 'Ubuntu') }}
         name: 'Install packages with retries'
         shell: 'wsl-bash {0}'
         timeout-minutes: 5
@@ -195,14 +181,7 @@ jobs:
             delay=$((delay * 2))
           done
 
-      # For Debian, install without packages: `additional-packages` would run
-      # `apt-get update` before we get to fix up sources.list
       # see https://github.com/Vampire/setup-wsl/issues/76
-      - if: ${{ startsWith(matrix.wsl-distrib, 'Debian') }}
-        uses: Vampire/setup-wsl@v7
-        timeout-minutes: 3
-        with:
-          distribution: ${{ matrix.wsl-distrib }}
       # Debian's mirror layout shifts as a release ages out of LTS: main moves to
       # archive.debian.org, and the security suite is both renamed and moved, on
       # its own schedule. Offer every layout and let `apt-get update` discard the
@@ -263,73 +242,49 @@ jobs:
             retry apt-get "${install_options[@]}" "${packages[@]}" < /dev/null
           fi
 
+      # All versions share the remaining 10-minute job budget.
       - name: Retrieve nvm on WSL
-        timeout-minutes: 5
         run: |
-          if [ -z "${{ matrix.method }}" ]; then
-            curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | bash
-          else
-            curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD="${{matrix.method}}" bash
-          fi
-          . "$HOME/.nvm/nvm.sh"
-          nvm install ${{ matrix.npm-node-version }}
-          node -v
-
-  wsl_matrix_unofficial:
-    permissions:
-      contents: none
-    continue-on-error: true
-    name: 'WSL nvm install'
-    defaults:
-      run:
-          shell: wsl-bash {0}
-    runs-on: windows-latest
-    # see wsl_matrix
-    timeout-minutes: 10
-    env:
-      WSLENV: NVM_INSTALL_GITHUB_REPO:NVM_INSTALL_VERSION:/p
-      NVM_NODEJS_ORG_MIRROR: https://unofficial-builds.nodejs.org/download/release
-    strategy:
-      fail-fast: false
-      matrix:
-        wsl-distrib:
-          - Alpine-3.17
-          - Alpine-3.23
-        npm-node-version:
-          - '--lts'
-          - '21'
-          - '18'
-          - '16'
-          - '14'
-          - '12'
-          - '11'
-          - '10'
-        method:
-          - ''
-          - 'script'
-    steps:
-      - uses: Vampire/setup-wsl@v7
-        timeout-minutes: 3
-        with:
-          distribution: ${{ matrix.wsl-distrib }}
-          additional-packages: bash git curl ca-certificates wget
-
-      - name: Retrieve nvm on WSL
-        timeout-minutes: 5
-        run: |
-          if [ -z "${{ matrix.method }}" ]; then
-            curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | bash
-          else
-            curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD="${{matrix.method}}" bash
-          fi
-          . "$HOME/.nvm/nvm.sh"
-          NVM_NODEJS_ORG_MIRROR=${{ env.NVM_NODEJS_ORG_MIRROR }} nvm install ${{ matrix.npm-node-version }}
+          test_home="$(mktemp -d)"
+          trap 'rm -rf -- "${test_home}"' EXIT
+          status=0
+          for version in ${{ matrix.node-versions }}; do
+            # Each version still gets a fresh nvm installation and shell profile.
+            case_home="${test_home}/${version}"
+            mkdir "${case_home}"
+            for profile in .bashrc .bash_profile .bash_login .profile .zshrc .zprofile; do
+              if [ -f "${HOME}/${profile}" ]; then
+                cp "${HOME}/${profile}" "${case_home}/${profile}"
+              fi
+            done
+            echo "::group::Node ${version}"
+            # A separate bash retains errexit even when its caller tests the status.
+            if HOME="${case_home}" bash --noprofile --norc -euo pipefail -c '
+              unset NVM_DIR NVM_BIN NVM_INC NVM_CD_FLAGS XDG_CONFIG_HOME ZDOTDIR PROFILE
+              curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD="$2" bash
+              . "$HOME/.nvm/nvm.sh"
+              if [[ "$3" == Alpine-* ]]; then
+                NVM_NODEJS_ORG_MIRROR=https://unofficial-builds.nodejs.org/download/release nvm install "$1"
+              else
+                nvm install "$1"
+                node -v
+              fi
+            ' bash "${version}" '${{ matrix.method }}' '${{ matrix.wsl-distrib }}'; then
+              echo "Node ${version} installation passed"
+            else
+              echo "::error::Installation test for Node ${version} failed"
+              status=1
+            fi
+            echo '::endgroup::'
+            rm -rf -- "${case_home}"
+          done
+          exit "${status}"
 
   nvm_windows:
     name: 'tests, on windows'
     permissions:
       contents: none
-    needs: [wsl_matrix, wsl_matrix_unofficial, cygwin_matrix, msys_matrix, msys_fail_install]
+    needs: [wsl_matrix, cygwin_matrix, msys_matrix, msys_fail_install]
     runs-on: ubuntu-latest
     steps:
       - run: true
