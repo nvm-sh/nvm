@@ -539,6 +539,8 @@ nvm reinstall-packages 22.20.0
 
 This reinstalls all global packages from `22.20.0` into the currently-active version (`22.22.2`). As with `--reinstall-packages-from`, the npm version itself is not changed.
 
+npm doesn't record where a global package was installed from, so both commands reinstall each global package by name and version from your configured npm registry, and relink only packages linked with `npm link`. A global package installed from a tarball, a git URL, or another registry is fetched from your registry by name instead, so if someone else has published that name and version there, theirs is installed. Avoid global packages that aren't published on your configured registry.
+
 
 ### Offline Install
 

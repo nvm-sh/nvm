@@ -5754,6 +5754,7 @@ nvm() {
         nvm_echo '  nvm unalias <name>                          Deletes the alias named <name>'
         nvm_echo '  nvm install-latest-npm                      Attempt to upgrade to the latest working `npm` on the current node version'
         nvm_echo '  nvm reinstall-packages <version>            Reinstall global `npm` packages contained in <version> to current version'
+        nvm_echo '                                              (each by name@version from the npm registry; `npm link`ed ones are relinked)'
         nvm_echo '    --only=<categories>                       Only select from these version categories (see above)'
         nvm_echo '  nvm unload                                  Unload `nvm` from shell'
         nvm_echo '  nvm which [current | <version>]             Display path to installed node version. Uses .nvmrc if version is omitted; otherwise errors.'
