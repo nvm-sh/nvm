@@ -207,24 +207,16 @@ install_nvm_from_git() {
       nvm_echo >&2 "Failed to create directory '${INSTALL_DIR}'"
       exit 2
     }
-    if [ "$(ls -A "${INSTALL_DIR}")" ]; then
-      # Initializing repo
-      command git init "${INSTALL_DIR}" || {
-        nvm_echo >&2 'Failed to initialize nvm repo. Please report this!'
-        exit 2
-      }
-      command git --git-dir="${INSTALL_DIR}/.git" remote add origin "$(nvm_source)" 2> /dev/null \
-        || command git --git-dir="${INSTALL_DIR}/.git" remote set-url origin "$(nvm_source)" || {
-        nvm_echo >&2 'Failed to add remote "origin" (or set the URL). Please report this!'
-        exit 2
-      }
-    else
-      # Cloning repo
-      command git clone -o origin "$(nvm_source)" --depth=1 "${INSTALL_DIR}" || {
-        nvm_echo >&2 'Failed to clone nvm repo. Please report this!'
-        exit 2
-      }
-    fi
+    # `git clone` would first look for the source URL as a path relative to the current directory
+    command git init "${INSTALL_DIR}" || {
+      nvm_echo >&2 'Failed to initialize nvm repo. Please report this!'
+      exit 2
+    }
+    command git --git-dir="${INSTALL_DIR}/.git" remote add origin "$(nvm_source)" 2> /dev/null \
+      || command git --git-dir="${INSTALL_DIR}/.git" remote set-url origin "$(nvm_source)" || {
+      nvm_echo >&2 'Failed to add remote "origin" (or set the URL). Please report this!'
+      exit 2
+    }
   fi
   # Try to fetch tag
   if command git --git-dir="$INSTALL_DIR"/.git --work-tree="$INSTALL_DIR" fetch "${NVM_REMOTE_NAME}" tag "$NVM_VERSION" --depth=1 2>/dev/null; then

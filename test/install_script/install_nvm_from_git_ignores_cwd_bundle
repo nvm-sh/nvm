@@ -1,0 +1,46 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+HOME="${TEST_DIR}/home"
+GIT_CONFIG_NOSYSTEM=1
+export HOME GIT_CONFIG_NOSYSTEM
+mkdir -p "${HOME}" || die 'could not create HOME'
+unset NVM_INSTALL_GITHUB_REPO
+
+NVM_ENV=testing \. ../../install.sh
+
+git_commit() {
+  git -c user.name=nvm -c user.email=nvm@example.invalid -c commit.gpgsign=false "$@"
+}
+
+make_repo() {
+  mkdir -p "$1" || die "could not create $1"
+  printf '%s\n' "$2" > "$1/nvm.sh" || die "could not write $1/nvm.sh"
+  git init --quiet "$1" || die "could not init $1"
+  git -C "$1" add nvm.sh || die "could not add to $1"
+  git_commit -C "$1" commit --quiet -m release || die "could not commit to $1"
+  git -C "$1" tag v9.9.9 || die "could not tag $1"
+}
+
+# a local stand-in for the nvm repo, so the install needs no network
+UPSTREAM="${TEST_DIR}/upstream"
+make_repo "${UPSTREAM}" 'echo nvm'
+EXPECTED="$(git -C "${UPSTREAM}" rev-parse --verify 'v9.9.9^{commit}')" || die 'could not resolve the upstream tag'
+
+# a bundle in the current directory, at the relative path that the source URL also names
+make_repo "${TEST_DIR}/planted" 'echo planted'
+mkdir -p "${TEST_DIR}/cwd/file:${UPSTREAM%/*}" || die 'could not create the planted path'
+git -C "${TEST_DIR}/planted" bundle create --quiet "${TEST_DIR}/cwd/file:${UPSTREAM}" --all || die 'could not create the bundle'
+
+NVM_DIR="${TEST_DIR}/nvm"
+OUTPUT="$(cd "${TEST_DIR}/cwd" && NVM_DIR="${NVM_DIR}" NVM_SOURCE="file://${UPSTREAM}" NVM_INSTALL_VERSION=v9.9.9 install_nvm_from_git 2>&1)"
+EXIT_CODE=$?
+[ "${EXIT_CODE}" = 0 ] || die "install_nvm_from_git exited with ${EXIT_CODE}; output: ${OUTPUT}"
+ACTUAL="$(git --git-dir="${NVM_DIR}/.git" rev-parse --verify HEAD)" || die 'could not resolve the installed HEAD'
+[ "${ACTUAL}" = "${EXPECTED}" ] || die "installed '${ACTUAL}' ($(cat "${NVM_DIR}/nvm.sh")), expected '${EXPECTED}'"
+[ "$(git --git-dir="${NVM_DIR}/.git" config --get remote.origin.url)" = "file://${UPSTREAM}" ] || die "origin is $(git --git-dir="${NVM_DIR}/.git" config --get remote.origin.url)"
