@@ -1,0 +1,110 @@
+#!/bin/sh
+
+WORK=''
+ORIG_OFFLINE="${NVM_OFFLINE-}"
+cleanup() {
+  if [ -n "${ORIG_OFFLINE}" ]; then NVM_OFFLINE="${ORIG_OFFLINE}"; export NVM_OFFLINE; else unset NVM_OFFLINE; fi
+  [ -z "${WORK}" ] || command rm -rf "${WORK}"
+  unset -f nvm_get_mirror nvm_binary_available nvm_get_download_slug nvm_get_artifact_compression nvm_cache_dir nvm_get_checksum nvm_get_checksum_binary nvm_version_greater_than_or_equal_to nvm_download
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+NVM_OFFLINE=0
+export NVM_OFFLINE
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+\. ../../common.sh || die 'could not source common.sh'
+
+WORK="$(mktemp -d)" || die 'could not create temp dir'
+TEST_SLUG='node-v22.14.0-linux-x64-musl'
+TEST_CACHE_DIR="${WORK}/.cache/bin/${TEST_SLUG}"
+TEST_TARBALL="${TEST_CACHE_DIR}/${TEST_SLUG}.tar.xz"
+
+nvm_get_mirror() { nvm_echo 'http://example.com'; }
+nvm_binary_available() { return 0; }
+nvm_get_download_slug() { nvm_echo "${TEST_SLUG}"; }
+nvm_get_artifact_compression() { nvm_echo 'tar.xz'; }
+nvm_cache_dir() { nvm_echo "${WORK}/.cache"; }
+nvm_get_checksum_binary() { nvm_echo 'sha256sum'; }
+nvm_version_greater_than_or_equal_to() { return 0; }
+nvm_download() {
+  nvm_echo unexpected > "${WORK}/tarball-download-attempted"
+  return 22
+}
+
+# Missing checksum entry (manifest succeeded, file not listed): fail fast without
+# creating cache directories or attempting a doomed tarball download.
+nvm_get_checksum() { nvm_echo ''; }
+try_err nvm_download_artifact node binary std v22.14.0
+[ "${CAPTURED_EXIT_CODE}" = '6' ] || die "missing checksum: expected exit code 6, got ${CAPTURED_EXIT_CODE}"
+[ ! -e "${WORK}/tarball-download-attempted" ] || die 'missing checksum: should not attempt tarball download'
+[ ! -e "${TEST_CACHE_DIR}" ] || die "missing checksum: should not create ${TEST_CACHE_DIR}"
+case "${CAPTURED_STDERR}" in
+  *"No checksum available for ${TEST_SLUG}.tar.xz."*) ;;
+  *) die "missing checksum: unexpected stderr >${CAPTURED_STDERR}<" ;;
+esac
+
+# Checksum manifest download failure: report checksum download failure distinctly
+# and do not attempt tarball download, create files/, or disturb an existing verified cached archive.
+command rm -rf "${TEST_CACHE_DIR}" "${WORK}/tarball-download-attempted" || die 'could not reset fixture'
+command mkdir -p "${TEST_CACHE_DIR}" || die 'could not create cache dir'
+nvm_echo 'verified-archive' > "${TEST_TARBALL}" || die 'could not seed cache archive'
+nvm_get_checksum() { return 3; }
+try_err nvm_download_artifact node binary std v22.14.0
+[ "${CAPTURED_EXIT_CODE}" = '6' ] || die "checksum download failure: expected exit code 6, got ${CAPTURED_EXIT_CODE}"
+[ ! -e "${WORK}/tarball-download-attempted" ] || die 'checksum download failure: should not attempt tarball download'
+[ ! -e "${TEST_CACHE_DIR}/files" ] || die 'checksum download failure: should not create files work dir'
+[ "$(command cat "${TEST_TARBALL}")" = 'verified-archive' ] || die 'checksum download failure: should preserve existing cached archive'
+case "${CAPTURED_STDERR}" in
+  *"Failed to download checksums for ${TEST_SLUG}.tar.xz."*) ;;
+  *) die "checksum download failure: unexpected stderr >${CAPTURED_STDERR}<" ;;
+esac
+
+# Non-download checksum error (e.g. awk/tempfile failure): do not blame download.
+command rm -rf "${TEST_CACHE_DIR}" "${WORK}/tarball-download-attempted" || die 'could not reset fixture'
+command mkdir -p "${TEST_CACHE_DIR}" || die 'could not create cache dir'
+nvm_echo 'verified-archive' > "${TEST_TARBALL}" || die 'could not seed cache archive'
+nvm_get_checksum() { return 4; }
+try_err nvm_download_artifact node binary std v22.14.0
+[ "${CAPTURED_EXIT_CODE}" = '6' ] || die "checksum parse failure: expected exit code 6, got ${CAPTURED_EXIT_CODE}"
+[ ! -e "${WORK}/tarball-download-attempted" ] || die 'checksum parse failure: should not attempt tarball download'
+[ ! -e "${TEST_CACHE_DIR}/files" ] || die 'checksum parse failure: should not create files work dir'
+[ "$(command cat "${TEST_TARBALL}")" = 'verified-archive' ] || die 'checksum parse failure: should preserve existing cached archive'
+case "${CAPTURED_STDERR}" in
+  *"Failed to determine checksum for ${TEST_SLUG}.tar.xz."*) ;;
+  *) die "checksum parse failure: unexpected stderr >${CAPTURED_STDERR}<" ;;
+esac
+
+# Duplicate checksum entries: report ambiguity clearly and preserve cache.
+command rm -rf "${TEST_CACHE_DIR}" "${WORK}/tarball-download-attempted" || die 'could not reset fixture'
+command mkdir -p "${TEST_CACHE_DIR}" || die 'could not create cache dir'
+nvm_echo 'verified-archive' > "${TEST_TARBALL}" || die 'could not seed cache archive'
+nvm_get_checksum() { return 5; }
+try_err nvm_download_artifact node binary std v22.14.0
+[ "${CAPTURED_EXIT_CODE}" = '6' ] || die "duplicate checksum: expected exit code 6, got ${CAPTURED_EXIT_CODE}"
+[ ! -e "${WORK}/tarball-download-attempted" ] || die 'duplicate checksum: should not attempt tarball download'
+[ ! -e "${TEST_CACHE_DIR}/files" ] || die 'duplicate checksum: should not create files work dir'
+[ "$(command cat "${TEST_TARBALL}")" = 'verified-archive' ] || die 'duplicate checksum: should preserve existing cached archive'
+case "${CAPTURED_STDERR}" in
+  *"Multiple checksums found for ${TEST_SLUG}.tar.xz."*) ;;
+  *) die "duplicate checksum: unexpected stderr >${CAPTURED_STDERR}<" ;;
+esac
+
+# Missing checksum entry also preserves an existing verified cached archive.
+command rm -rf "${TEST_CACHE_DIR}" "${WORK}/tarball-download-attempted" || die 'could not reset fixture'
+command mkdir -p "${TEST_CACHE_DIR}" || die 'could not create cache dir'
+nvm_echo 'verified-archive' > "${TEST_TARBALL}" || die 'could not seed cache archive'
+nvm_get_checksum() { nvm_echo ''; }
+try_err nvm_download_artifact node binary std v22.14.0
+[ "${CAPTURED_EXIT_CODE}" = '6' ] || die "missing checksum with cache: expected exit code 6, got ${CAPTURED_EXIT_CODE}"
+[ ! -e "${WORK}/tarball-download-attempted" ] || die 'missing checksum with cache: should not attempt tarball download'
+[ ! -e "${TEST_CACHE_DIR}/files" ] || die 'missing checksum with cache: should not create files work dir'
+[ "$(command cat "${TEST_TARBALL}")" = 'verified-archive' ] || die 'missing checksum with cache: should preserve existing cached archive'
+case "${CAPTURED_STDERR}" in
+  *"No checksum available for ${TEST_SLUG}.tar.xz."*) ;;
+  *) die "missing checksum with cache: unexpected stderr >${CAPTURED_STDERR}<" ;;
+esac
