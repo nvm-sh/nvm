@@ -47,7 +47,7 @@
     "eclint": "^2.8.1",
     "markdown-link-check": "^3.15.0",
     "replace": "^1.2.2",
-    "semver": "^7.8.5",
+    "semver": "^7.8.6",
     "urchin": "^0.0.5"
   }
 }
