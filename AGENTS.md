@@ -179,6 +179,11 @@ test/
 
 ### Running Tests
 
+> **WARNING:** Run tests in a disposable checkout, never in or against a live nvm installation. Tests can delete or overwrite files in the checkout and under `$NVM_DIR`.
+
+- Clear inherited `NVM_*` variables and export `NVM_DIR="$PWD"` from the checkout root before running tests. `make` does this outside Travis/GitHub Actions; direct Urchin and test script runs do not
+- For runs including `test/install_script/` (even via `make`), use disposable `HOME` and `XDG_CONFIG_HOME` directories. Unset `ZDOTDIR` or use a disposable directory; unset `PROFILE` or use a disposable file or `/dev/null`
+
 #### Install Dependencies
 ```bash
 npm install  # Installs urchin, semver, and replace tools
@@ -235,10 +240,13 @@ npm run markdown-link-check  # Validates markdown links (requires markdown-link-
 - Tests should work across all supported shells (sh, bash, dash, zsh, ksh)
 - A test that needs a specific shell re-executes itself in that shell, so it can run from any of them
 - Don't change existing tests; put new or changed behavior in new test files. Changing an existing test needs maintainer approval
+- Before proposing test consolidation, compare execution environments, initial state, execution order, and retained coverage
 - Every function a change adds or modifies gets a unit test file in `test/fast/Unit tests/` whose name starts with the function's name
+- Test each distinct behavior mode of a helper directly in its unit tests
 - A regression test must pass with the fix and fail without it; check this against the pre-fix code, or a targeted mutation of the fix
 - Run the existing tests of every function and command the change touches
 - A failure-path test checks the diagnostic or exit code of the operation that should fail, so it can't pass for an unrelated reason
+- For affected side effects, test what must change and what must remain unchanged, including on failure
 - Set up each case's state explicitly, so cases don't depend on each other, and `die` when setup fails
 - Test the intended contract; don't pin incidental behavior, or behavior that may be a bug
 - `set -e` is ignored inside a function called from an `if`, `&&`, or `||` condition; test errexit behavior in a separate shell process
@@ -247,9 +255,10 @@ npm run markdown-link-check  # Validates markdown links (requires markdown-link-
 - Test files must be executable (`npm run test:check-exec`), and their names must be valid on Windows (no `:`, `*`, `?`, `"`, `<`, `>`, `|`, or `\`)
 - Define and use a `die()` function for test failures
 - Register cleanup with `trap cleanup 0`, so it also runs when `die` exits; don't call `exit` in it, so the test keeps its exit status
-- Mock external dependencies; don't depend on the host's node, network, or `~/.nvm`
+- Mock external dependencies, including availability checks for mocked tools; don't depend on the host's node, network, or `~/.nvm`
+- New tests that modify files under `NVM_DIR` must use isolated fixtures or a test-local temporary `NVM_DIR`
 - Shared platform-command mocks (`uname`, `pkg_info`, and similar) live in `test/mocks/`; a mock only one test uses can be a function or an executable stub in that test's temporary directory
-- Captured remote data in `test/fast/Unit tests/mocks/` is only updated by `update_test_mocks.sh`; add new captures to that script
+- Captured remote data and derived outputs in `test/fast/Unit tests/mocks/` are only updated by `update_test_mocks.sh`; add new captures and derived outputs to that script
 
 ## Shell Environment Setup
 
@@ -291,7 +300,7 @@ ksh -c ". nvm.sh && nvm --version"
 ### Shell-Specific Considerations
 - **bash**: macOS `sh` is Bash 3.2 in POSIX mode: a prefix assignment on a function call (`FOO=x nvm_fn`) persists after the call, and `[a-z]` matches uppercase letters in UTF-8 locales, so use `[[:lower:]]`
 - **zsh**: Requires basically any non-default zsh option to be temporarily unset to restore POSIX compliance
-- **dash**: Limited feature set, avoid bash-specific syntax
+- **dash**: Limited feature set, avoid bash-specific syntax. On arm64, dash 0.5.13.5 corrupts some non-ASCII bytes stored in variables; match stable ASCII diagnostic fragments when exact output is not under test
 - **ksh**: Some features may not work, primarily for compatibility testing
 
 ## CI Environment Details
@@ -381,13 +390,18 @@ shellcheck -s ksh nvm.sh     # Ksh compatibility
 
 ## Development Best Practices
 
+### Commit Organization
+- Keep each commit focused on one clear, specific purpose; put independent changes in separate commits with their corresponding tests
+
 ### Code Style
 - Use 2-space indentation
+- Preserve existing file modes unless changing them is intentional
 - Follow POSIX shell guidelines for portability
 - Prefix internal functions with `nvm_`
 - Use `nvm_echo` instead of `echo` for output
 - Use `nvm_err` for error messages
 - Reuse existing helpers instead of adding near-duplicates; don't add an abstraction for a single caller
+- Select distinct behavior modes in shared helpers explicitly, not by incidental argument counts
 - When adding or removing a function in `nvm.sh`, update the `unset -f` list in `nvm unload`
 
 ### Compatibility
@@ -395,13 +409,17 @@ shellcheck -s ksh nvm.sh     # Ksh compatibility
 - Avoid bash-specific features in core functionality
 - Use `nvm_is_zsh` to check when zsh-specific behavior is needed
 - Apply a fix to every path with the same logic, such as both the fresh-install and already-installed paths of `nvm install`
+- Reuse resolved targets without interpreting them as selectors again; check target identity using resolved values
+- Recheck mutable shared state after acquiring a lock, before acting on observations made before acquisition
 - Leave the caller's shell as it was: options, traps, working directory, and variables (use `local`)
 - Don't let a later success overwrite an earlier failure's exit code, and report work that was only partly done
 - Treat user-supplied values literally: quote them in `case` patterns, and use `grep -F`, unless pattern matching is intended
+- Match the consuming tool's parsing rules for the configuration fields being inspected
+- Pass variable grep patterns with `-e "$pattern"` so a leading `-` isn't parsed as an option
 - Account for differences between GNU, BSD, and busybox utilities (`sed -i`, `find`, `mktemp`, `xargs` quoting)
 - Only run a platform-specific probe on the platform it applies to
 - Keep `nvm --help`, bash completion, and the README in sync with command changes
-- Make diagnostics describe what actually happened
+- Make diagnostics describe what actually happened; identify the failed nvm operation when underlying tool errors alone are insufficient
 - Mock external dependencies in tests
 
 ### Performance
