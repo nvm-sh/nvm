@@ -7710,7 +7710,7 @@ nvm() {
       return "${NVM_REMOTE_VERSION_EXIT_CODE}"
     ;;
     "--version" | "-v")
-      nvm_echo '0.41.0'
+      nvm_echo '0.42.0'
     ;;
     "unload")
       nvm deactivate >/dev/null 2>&1
