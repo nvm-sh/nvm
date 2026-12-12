@@ -70,6 +70,17 @@ EXPECTED_OUTPUT=''
 [ "_$OUTPUT" = "_$EXPECTED_OUTPUT" ] || die "expected 'nvm_ensure_version_installed system' with iojs installed to give $EXPECTED_OUTPUT, got $OUTPUT"
 [ "_$EXIT_CODE" = "_0" ] || die "expected 'nvm_ensure_version_installed system' with iojs installed to exit with 0, got $EXIT_CODE"
 
+# `current` and `none` are not installable versions, so they should not be offered to `nvm install`.
+nvm_ls_current() { nvm_echo 'none'; }
+for VERSION in current none; do
+  OUTPUT="$(nvm_ensure_version_installed "${VERSION}" 2>&1)"
+  EXIT_CODE=$?
+  EXPECTED_OUTPUT='N/A: no current version of node is active.'
+  [ "_$OUTPUT" = "_$EXPECTED_OUTPUT" ] || die "expected 'nvm_ensure_version_installed ${VERSION}' to give $EXPECTED_OUTPUT, got $OUTPUT"
+  [ "_$EXIT_CODE" = "_1" ] || die "expected 'nvm_ensure_version_installed ${VERSION}' to exit with 1, got $EXIT_CODE"
+done
+unset -f nvm_ls_current
+
 # An unresolved installed-version check must not overwrite a caller's VERSION.
 VERSION='caller-value'
 nvm_resolve_alias() { [ "_${1-}" = '_nonexistent' ] || return 2; nvm_echo 'v123.4.5'; }
