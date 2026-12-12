@@ -1383,6 +1383,12 @@ nvm_ensure_version_installed() {
   NVM_EXIT_CODE="$?"
   local NVM_VERSION_DIR
   if [ "${NVM_EXIT_CODE}" != "0" ] || ! nvm_is_version_installed "${NVM_LOCAL_VERSION}"; then
+    # `current` and `none` are not installable versions
+    if { [ "${NVM_PROVIDED_VERSION}" = 'current' ] || [ "${NVM_PROVIDED_VERSION}" = 'none' ]; } \
+      && ! nvm_alias "${NVM_PROVIDED_VERSION}" >/dev/null 2>&1; then
+      nvm_err 'N/A: no current version of node is active.'
+      return 1
+    fi
     if nvm_explain_excluded_version "${NVM_PROVIDED_VERSION}"; then
       return 1
     fi

@@ -1,0 +1,18 @@
+#!/bin/sh
+
+die () { echo "$@" ; cleanup ; exit 1; }
+cleanup () {
+  unset -f nvm_ls_current 2>/dev/null || :
+}
+
+: nvm.sh
+\. ../../../nvm.sh
+\. ../../common.sh
+
+nvm_ls_current() { nvm_echo 'none'; }
+
+try_err nvm which current
+[ "_${CAPTURED_EXIT_CODE}" = '_1' ] || die "expected 'nvm which current' with no active version to exit with 1, got ${CAPTURED_EXIT_CODE}"
+[ "_${CAPTURED_STDERR}" = '_N/A: no current version of node is active.' ] || die "expected 'nvm which current' to report that no current version is active, got >${CAPTURED_STDERR}<"
+
+cleanup
