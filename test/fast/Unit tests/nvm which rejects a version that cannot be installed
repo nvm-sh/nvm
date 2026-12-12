@@ -1,0 +1,58 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TEST_DIR}"
+export NVM_DIR
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+mkdir -p "${NVM_DIR}/alias" || die 'could not create the alias directory'
+echo 'yogurt' > "${NVM_DIR}/alias/snack" || die 'could not create an alias to an invalid version'
+echo 'v99.0.0' > "${NVM_DIR}/alias/missing" || die 'could not create an alias to a missing version'
+
+# Anything that is not a version, an LTS alias, or a user alias cannot be
+# installed, so `nvm which` must not point at `nvm install yogurt` (#4046).
+for INVALID in yogurt 24.x lts/ lts/Argon; do
+  try_err nvm which "${INVALID}"
+  [ "_${CAPTURED_EXIT_CODE}" = '_1' ] || die "expected 'nvm which ${INVALID}' to exit with 1, got ${CAPTURED_EXIT_CODE}"
+  [ "_${CAPTURED_STDERR}" = "_N/A: \"${INVALID}\" is not a valid version or alias." ] || die "expected 'nvm which ${INVALID}' to reject the invalid version, got >${CAPTURED_STDERR}<"
+done
+
+try_err nvm which snack
+[ "_${CAPTURED_EXIT_CODE}" = '_1' ] || die "expected 'nvm which snack' to exit with 1, got ${CAPTURED_EXIT_CODE}"
+[ "_${CAPTURED_STDERR}" = '_N/A: "snack -> yogurt" is not a valid version or alias.' ] || die "expected 'nvm which snack' to reject the alias's target, got >${CAPTURED_STDERR}<"
+
+for VALID in lts/iron v24.0.0-rc.1 missing; do
+  try_err nvm which "${VALID}"
+  [ "_${CAPTURED_EXIT_CODE}" = '_1' ] || die "expected 'nvm which ${VALID}' to exit with 1, got ${CAPTURED_EXIT_CODE}"
+  case "${CAPTURED_STDERR}" in
+    *"You need to run \`nvm install ${VALID}\` to install and use it."*) ;;
+    *) die "expected 'nvm which ${VALID}' to suggest installing it, got >${CAPTURED_STDERR}<" ;;
+  esac
+done
+
+try_err nvm which lts
+case "${CAPTURED_STDERR}" in
+  *'`lts` is not an alias - you may need to run `nvm install --lts`'*) ;;
+  *) die "expected 'nvm which lts' to suggest '--lts', got >${CAPTURED_STDERR}<" ;;
+esac
+
+try_err nvm which 999
+[ "_${CAPTURED_EXIT_CODE}" = '_1' ] || die "expected 'nvm which 999' to exit with 1, got ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDERR}" in
+  *'N/A: version "v999" is not yet installed.'*'You need to run `nvm install 999` to install and use it.'*) ;;
+  *) die "expected 'nvm which 999' to still suggest installing the version, got >${CAPTURED_STDERR}<" ;;
+esac

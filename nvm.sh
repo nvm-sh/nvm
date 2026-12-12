@@ -1452,8 +1452,26 @@ nvm_ensure_version_installed() {
     fi
     local NVM_RESOLVED_VERSION
     if NVM_RESOLVED_VERSION="$(nvm_resolve_alias "${NVM_PROVIDED_VERSION}")"; then
+      # flags stored in an alias, like `--lts`, precede its target
+      if ! nvm_is_version_or_alias "${NVM_RESOLVED_VERSION##* }"; then
+        nvm_err "N/A: \"${NVM_PROVIDED_VERSION} -> ${NVM_RESOLVED_VERSION}\" is not a valid version or alias."
+        return 1
+      fi
       nvm_err "N/A: version \"${NVM_PROVIDED_VERSION} -> ${NVM_RESOLVED_VERSION}\" is not yet installed."
     else
+      case "${NVM_PROVIDED_VERSION}" in
+        current | none)
+          if [ "$(nvm_ls_current)" = 'none' ]; then
+            nvm_err 'N/A: no current version of node is active.'
+            return 1
+          fi
+        ;;
+      esac
+      # `lts` has its own hint below; anything else that is not a version or an alias can not be installed
+      if [ "${NVM_PROVIDED_VERSION}" != 'lts' ] && ! nvm_is_version_or_alias "${NVM_PROVIDED_VERSION}"; then
+        nvm_err "N/A: \"${NVM_PROVIDED_VERSION}\" is not a valid version or alias."
+        return 1
+      fi
       local NVM_PREFIXED_VERSION
       NVM_PREFIXED_VERSION="$(nvm_ensure_version_prefix "${NVM_PROVIDED_VERSION}")"
       nvm_err "N/A: version \"${NVM_PREFIXED_VERSION:-$NVM_PROVIDED_VERSION}\" is not yet installed."
