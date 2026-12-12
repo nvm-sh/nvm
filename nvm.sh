@@ -4029,12 +4029,12 @@ nvm_get_arch() {
     HOST_ARCH=armv7l
   fi
 
-  if [ -f "/etc/alpine-release" ] && [ "_${NVM_OS}" = "_linux" ]; then
-    # Alpine Linux uses musl libc; map to musl variants where available
+  if [ -f "${NVM_ALPINE_RELEASE:-/etc/alpine-release}" ] && [ "_${NVM_OS}" = "_linux" ]; then
+    # Alpine Linux uses musl libc; never request glibc Linux binaries on any arch
     # See https://unofficial-builds.nodejs.org/download/release/
     case "${NVM_ARCH}" in
-      x64) NVM_ARCH=x64-musl ;;
-      arm64) NVM_ARCH=arm64-musl ;;
+      '' | *-musl) ;;
+      *) NVM_ARCH="${NVM_ARCH}-musl" ;;
     esac
   fi
 
@@ -4322,9 +4322,10 @@ nvm_get_download_slug() {
   local NVM_ARCH
   NVM_ARCH="$(nvm_get_arch)"
   if ! nvm_is_merged_node_version "${VERSION}"; then
-    if [ "${NVM_ARCH}" = 'armv6l' ] || [ "${NVM_ARCH}" = 'armv7l' ]; then
-      NVM_ARCH="arm-pi"
-    fi
+    case "${NVM_ARCH}" in
+      armv6l | armv7l) NVM_ARCH='arm-pi' ;;
+      armv6l-musl | armv7l-musl) NVM_ARCH='arm-pi-musl' ;;
+    esac
   fi
 
   # If running MAC M1 :: ARM64 binaries are not available for Node < 16.0.0
@@ -4695,13 +4696,15 @@ nvm_install_source() {
 
   local NVM_ARCH
   NVM_ARCH="$(nvm_get_arch)"
-  if [ "${NVM_ARCH}" = 'armv6l' ] || [ "${NVM_ARCH}" = 'armv7l' ]; then
-    if [ -n "${ADDITIONAL_PARAMETERS}" ]; then
-      ADDITIONAL_PARAMETERS="--without-snapshot ${ADDITIONAL_PARAMETERS}"
-    else
-      ADDITIONAL_PARAMETERS='--without-snapshot'
-    fi
-  fi
+  case "${NVM_ARCH}" in
+    armv6l | armv6l-musl | armv7l | armv7l-musl)
+      if [ -n "${ADDITIONAL_PARAMETERS}" ]; then
+        ADDITIONAL_PARAMETERS="--without-snapshot ${ADDITIONAL_PARAMETERS}"
+      else
+        ADDITIONAL_PARAMETERS='--without-snapshot'
+      fi
+    ;;
+  esac
 
   if [ -n "${ADDITIONAL_PARAMETERS}" ]; then
     nvm_echo "Additional options while compiling: ${ADDITIONAL_PARAMETERS}"
@@ -5439,12 +5442,20 @@ nvm_release_install_lock() {
   fi
 }
 
-# args: pattern
+# args: pattern, [skip new musl binary (1 to skip)], [require archive (1 to require)], [skip source (1 to skip)], [include legacy unsuffixed bin for hook (1 to include)]
 # Lists versions available in the local cache (not yet installed).
 # Returns version numbers like "v18.20.4", one per line, sorted.
 nvm_ls_cached() {
   local PATTERN
   PATTERN="${1-}"
+  local SKIP_NEW_MUSL_BIN
+  SKIP_NEW_MUSL_BIN="${2-}"
+  local REQUIRE_ARCHIVE
+  REQUIRE_ARCHIVE="${3-}"
+  local SKIP_SOURCE
+  SKIP_SOURCE="${4-}"
+  local INCLUDE_LEGACY_BIN
+  INCLUDE_LEGACY_BIN="${5-}"
   local NVM_CACHE_DIR
   NVM_CACHE_DIR="$(nvm_cache_dir)"
   local NVM_OS
@@ -5453,6 +5464,39 @@ nvm_ls_cached() {
   NVM_ARCH="$(nvm_get_arch)"
   local SUFFIX
   SUFFIX="${NVM_OS}-${NVM_ARCH}"
+  local NVM_ARM_PI_SUFFIX
+  NVM_ARM_PI_SUFFIX=''
+  local NVM_LEGACY_SUFFIX
+  NVM_LEGACY_SUFFIX=''
+  local NVM_LEGACY_ARM_PI_SUFFIX
+  NVM_LEGACY_ARM_PI_SUFFIX=''
+  local NVM_SKIP_MAIN_BIN
+  NVM_SKIP_MAIN_BIN=0
+  local NVM_CACHED_ENTRY
+  NVM_CACHED_ENTRY=''
+  local NVM_CACHED_FLAVOR
+  NVM_CACHED_FLAVOR=''
+  local NVM_CACHED_VER
+  NVM_CACHED_VER=''
+  local NVM_CACHED_COMP
+  NVM_CACHED_COMP=''
+  case "${NVM_ARCH}" in
+    armv6l-musl | armv7l-musl) NVM_ARM_PI_SUFFIX="${NVM_OS}-arm-pi-musl" ;;
+  esac
+  case "${SKIP_NEW_MUSL_BIN}" in
+    1 | new-only)
+      case "${NVM_ARCH}" in
+        x64-musl | arm64-musl) ;;
+        *-musl) NVM_SKIP_MAIN_BIN=1 ;;
+      esac
+    ;;
+  esac
+  if [ "${INCLUDE_LEGACY_BIN}" = 1 ]; then
+    case "${NVM_ARCH}" in
+      x64-musl | arm64-musl) ;;
+      *-musl) NVM_LEGACY_SUFFIX="${NVM_OS}-${NVM_ARCH%-musl}" ;;
+    esac
+  fi
   local NVM_CACHED_PATTERN
   NVM_CACHED_PATTERN="$(nvm_ensure_version_prefix "${PATTERN%.}")"
   # match dots literally, so that `20.1.1` does not also match `v20.111.1`
@@ -5469,16 +5513,95 @@ nvm_ls_cached() {
     v[0-9]*.[0-9]*.[0-9]*) NVM_CACHED_RELEASE="${NVM_CACHED_PATTERN}" ;;
   esac
   {
-    if [ -d "${NVM_CACHE_DIR}/bin" ]; then
+    if [ -n "${NVM_LEGACY_SUFFIX}" ] && [ -d "${NVM_CACHE_DIR}/bin" ]; then
+      # Third-party hooks on newly suffixed Alpine arches may still hold caches
+      # under the legacy unsuffixed arch name; built-in installs never use this.
       # shellcheck disable=SC2010
       command ls -1 "${NVM_CACHE_DIR}/bin" \
-        | nvm_grep "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}-${SUFFIX}\$" \
-        | command sed "s/-${SUFFIX}\$//"
+        | nvm_grep -e "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}-${NVM_LEGACY_SUFFIX}\$" \
+        | command sed "s/-${NVM_LEGACY_SUFFIX}\$//"
+      if [ -n "${NVM_ARM_PI_SUFFIX}" ]; then
+        NVM_LEGACY_ARM_PI_SUFFIX="${NVM_ARM_PI_SUFFIX%-musl}"
+        # shellcheck disable=SC2010
+        command ls -1 "${NVM_CACHE_DIR}/bin" \
+          | nvm_grep -e "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}-${NVM_LEGACY_ARM_PI_SUFFIX}\$" \
+          | nvm_grep -w -e "${NVM_CACHED_PATTERN}" \
+          | while IFS= read -r NVM_CACHED_ENTRY; do
+            case "${NVM_CACHED_ENTRY}" in
+              iojs-*) NVM_CACHED_FLAVOR='iojs' ;;
+              *) NVM_CACHED_FLAVOR='node' ;;
+            esac
+            NVM_CACHED_VER="$(nvm_strip_iojs_prefix "${NVM_CACHED_ENTRY#node-}")"
+            NVM_CACHED_VER="${NVM_CACHED_VER%-"${NVM_LEGACY_ARM_PI_SUFFIX}"}"
+            if [ "$(nvm_get_download_slug "${NVM_CACHED_FLAVOR}" binary "${NVM_CACHED_VER}")" != "${NVM_CACHED_ENTRY}-musl" ]; then
+              continue
+            fi
+            if { [ -f "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.xz" ] && [ -r "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.xz" ]; } \
+              || { [ -f "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.gz" ] && [ -r "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.gz" ]; }; then
+              nvm_echo "${NVM_CACHED_ENTRY%-"${NVM_LEGACY_ARM_PI_SUFFIX}"}"
+            fi
+          done
+      fi
     fi
-    if [ -d "${NVM_CACHE_DIR}/src" ]; then
-      # shellcheck disable=SC2010
-      command ls -1 "${NVM_CACHE_DIR}/src" \
-        | nvm_grep "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}\$"
+    if [ "${NVM_SKIP_MAIN_BIN}" != 1 ] && [ -d "${NVM_CACHE_DIR}/bin" ]; then
+      if [ "${REQUIRE_ARCHIVE}" = 1 ]; then
+        # shellcheck disable=SC2010
+        command ls -1 "${NVM_CACHE_DIR}/bin" \
+          | nvm_grep -e "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}-${SUFFIX}\$" \
+          | nvm_grep -w -e "${NVM_CACHED_PATTERN}" \
+          | while IFS= read -r NVM_CACHED_ENTRY; do
+            if { [ -f "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.xz" ] && [ -r "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.xz" ]; } \
+              || { [ -f "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.gz" ] && [ -r "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.gz" ]; } \
+              || { [ -f "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.zip" ] && [ -r "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.zip" ]; }; then
+              nvm_echo "${NVM_CACHED_ENTRY%-"${SUFFIX}"}"
+            fi
+          done
+      else
+        # shellcheck disable=SC2010
+        command ls -1 "${NVM_CACHE_DIR}/bin" \
+          | nvm_grep -e "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}-${SUFFIX}\$" \
+          | command sed "s/-${SUFFIX}\$//"
+      fi
+      if [ "${SKIP_NEW_MUSL_BIN}" != 1 ] && [ "${SKIP_NEW_MUSL_BIN}" != 'new-only' ] && [ -n "${NVM_ARM_PI_SUFFIX}" ]; then
+        # shellcheck disable=SC2010
+        command ls -1 "${NVM_CACHE_DIR}/bin" \
+          | nvm_grep -e "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}-${NVM_ARM_PI_SUFFIX}\$" \
+          | nvm_grep -w -e "${NVM_CACHED_PATTERN}" \
+          | while IFS= read -r NVM_CACHED_ENTRY; do
+            case "${NVM_CACHED_ENTRY}" in
+              iojs-*) NVM_CACHED_FLAVOR='iojs' ;;
+              *) NVM_CACHED_FLAVOR='node' ;;
+            esac
+            NVM_CACHED_VER="$(nvm_strip_iojs_prefix "${NVM_CACHED_ENTRY#node-}")"
+            NVM_CACHED_VER="${NVM_CACHED_VER%-"${NVM_ARM_PI_SUFFIX}"}"
+            if [ "$(nvm_get_download_slug "${NVM_CACHED_FLAVOR}" binary "${NVM_CACHED_VER}")" != "${NVM_CACHED_ENTRY}" ]; then
+              continue
+            fi
+            NVM_CACHED_COMP="$(nvm_get_artifact_compression "${NVM_CACHED_VER}")"
+            if [ -f "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.${NVM_CACHED_COMP}" ] \
+              && [ -r "${NVM_CACHE_DIR}/bin/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.${NVM_CACHED_COMP}" ]; then
+              nvm_echo "${NVM_CACHED_ENTRY%-"${NVM_ARM_PI_SUFFIX}"}"
+            fi
+          done
+      fi
+    fi
+    if [ "${SKIP_SOURCE}" != 1 ] && [ -d "${NVM_CACHE_DIR}/src" ]; then
+      if [ "${REQUIRE_ARCHIVE}" = 1 ]; then
+        # shellcheck disable=SC2010
+        command ls -1 "${NVM_CACHE_DIR}/src" \
+          | nvm_grep -e "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}\$" \
+          | nvm_grep -w -e "${NVM_CACHED_PATTERN}" \
+          | while IFS= read -r NVM_CACHED_ENTRY; do
+            if { [ -f "${NVM_CACHE_DIR}/src/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.xz" ] && [ -r "${NVM_CACHE_DIR}/src/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.xz" ]; } \
+              || { [ -f "${NVM_CACHE_DIR}/src/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.gz" ] && [ -r "${NVM_CACHE_DIR}/src/${NVM_CACHED_ENTRY}/${NVM_CACHED_ENTRY}.tar.gz" ]; }; then
+              nvm_echo "${NVM_CACHED_ENTRY}"
+            fi
+          done
+      else
+        # shellcheck disable=SC2010
+        command ls -1 "${NVM_CACHE_DIR}/src" \
+          | nvm_grep -e "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}\$"
+      fi
     fi
   } \
     | command sed 's/^node-//' \
@@ -5488,7 +5611,7 @@ nvm_ls_cached() {
     | nvm_sort_versions
 }
 
-# args: version, skip binary (1 to skip), skip source (1 to skip)
+# args: version, skip binary (1 to skip), skip source (1 to skip), [include legacy unsuffixed bin for hook (1 to include)]
 # Succeeds if a cached archive of the version can be installed on this platform.
 nvm_is_offline_installable() {
   local VERSION
@@ -5505,23 +5628,46 @@ nvm_is_offline_installable() {
     case "${NVM_OS}" in
       freebsd | openbsd) ;;
       *)
-        if { [ "${NVM_OS}" != 'sunos' ] || nvm_has_solaris_binary "${VERSION}"; } \
+        if [ "${4-}" != 'legacy-only' ] \
+          && { [ "${NVM_OS}" != 'sunos' ] || nvm_has_solaris_binary "${VERSION}"; } \
           && nvm_is_cached_artifact "$(NVM_OFFLINE=1 nvm_download_artifact "${FLAVOR}" binary std "$(nvm_strip_iojs_prefix "${VERSION}")" 2>/dev/null)"; then
           return 0
+        fi
+        if { [ "${4-}" = 1 ] || [ "${4-}" = 'legacy-only' ]; } && [ "${NVM_OS}" = 'linux' ]; then
+          local NVM_STRIPPED_VERSION
+          NVM_STRIPPED_VERSION="$(nvm_strip_iojs_prefix "${VERSION}")"
+          local NVM_LEGACY_SLUG
+          NVM_LEGACY_SLUG="$(nvm_get_download_slug "${FLAVOR}" binary "${NVM_STRIPPED_VERSION}")"
+          case "${NVM_LEGACY_SLUG}" in
+            *-linux-x64-musl | *-linux-arm64-musl) ;;
+            *-linux-*-musl)
+              NVM_LEGACY_SLUG="${NVM_LEGACY_SLUG%-musl}"
+              local NVM_LEGACY_BASE
+              NVM_LEGACY_BASE="$(nvm_cache_dir)/bin/${NVM_LEGACY_SLUG}/${NVM_LEGACY_SLUG}"
+              if { [ -r "${NVM_LEGACY_BASE}.tar.xz" ] && nvm_is_cached_artifact "${NVM_LEGACY_BASE}.tar.xz"; } \
+                || { [ -r "${NVM_LEGACY_BASE}.tar.gz" ] && nvm_is_cached_artifact "${NVM_LEGACY_BASE}.tar.gz"; }; then
+                return 0
+              fi
+            ;;
+          esac
         fi
       ;;
     esac
   fi
-  [ "${3-}" != 1 ] && [ "${NVM_OS}" != 'win' ] \
+  [ "${4-}" != 'legacy-only' ] && [ "${3-}" != 1 ] && [ "${NVM_OS}" != 'win' ] \
     && nvm_is_cached_artifact "$(NVM_OFFLINE=1 nvm_download_artifact "${FLAVOR}" source std "$(nvm_strip_iojs_prefix "${VERSION}")" 2>/dev/null)"
 }
 
-# args: pattern
+# args: pattern, [skip new musl binary ('1' or 'new-only')], [include legacy unsuffixed bin for hook (1 to include)]
 # Lists the cached versions a pattern covers, oldest first.
 # Aliases resolve first, but the flags they store do not apply.
 nvm_offline_cache_candidates() {
   local PATTERN
   PATTERN="${1-}"
+  local SKIP_NEW_MUSL_BIN
+  SKIP_NEW_MUSL_BIN="${2-}"
+  local INCLUDE_LEGACY_BIN
+  INCLUDE_LEGACY_BIN="${3-}"
   if [ -z "${PATTERN}" ]; then
     # an empty pattern is the current version, not every cached one
     return 0
@@ -5535,12 +5681,12 @@ nvm_offline_cache_candidates() {
   case "${PATTERN}" in
     stable | unstable)
       # as in `nvm_print_implicit_alias`, only pre-1.0 odd minor node versions are unstable
-      nvm_ls_cached '' | command awk -F. -v requested="${PATTERN}" '
+      nvm_ls_cached '' "${SKIP_NEW_MUSL_BIN}" '' '' "${INCLUDE_LEGACY_BIN}" | command awk -F. -v requested="${PATTERN}" '
         /^v[0-9]+[.]/ && (requested == "stable") == ($1 != "v0" || $2 % 2 == 0)
       '
     ;;
-    iojs) nvm_ls_cached 'iojs-' ;;
-    *) nvm_ls_cached "${PATTERN}" ;;
+    iojs) nvm_ls_cached 'iojs-' "${SKIP_NEW_MUSL_BIN}" '' '' "${INCLUDE_LEGACY_BIN}" ;;
+    *) nvm_ls_cached "${PATTERN}" "${SKIP_NEW_MUSL_BIN}" '' '' "${INCLUDE_LEGACY_BIN}" ;;
   esac
 }
 
@@ -5561,16 +5707,113 @@ nvm_offline_version() {
     return 0
   fi
 
+  local NVM_NEW_MUSL_ARCH
+  NVM_NEW_MUSL_ARCH=0
+  case "$(nvm_get_arch)" in
+    x64-musl | arm64-musl) ;;
+    *-musl) NVM_NEW_MUSL_ARCH=1 ;;
+  esac
+
+  local NVM_INCLUDE_LEGACY_BIN
+  NVM_INCLUDE_LEGACY_BIN=''
+  local NVM_HOOK_LEGACY_SKIP
+  NVM_HOOK_LEGACY_SKIP=''
+  if [ "${NVM_NEW_MUSL_ARCH}" = 1 ] && [ -n "${NVM_INSTALL_THIRD_PARTY_HOOK-}" ]; then
+    NVM_INCLUDE_LEGACY_BIN=1
+    if [ "${3-}" = 1 ]; then
+      NVM_HOOK_LEGACY_SKIP=1
+    else
+      NVM_HOOK_LEGACY_SKIP='new-only'
+    fi
+  fi
+
   if [ -z "${NVM_MIN_VERSION}" ]; then
-    # Then try cached downloads
-    VERSION="$(nvm_ls_cached "${PATTERN}" | command tail -1)"
+    local NVM_CANDIDATE
+    local NVM_LEGACY_MATCH
+    NVM_LEGACY_MATCH=''
+    if [ "${NVM_NEW_MUSL_ARCH}" = 1 ]; then
+      if [ -n "${NVM_INSTALL_THIRD_PARTY_HOOK-}" ]; then
+        while IFS= read -r NVM_CANDIDATE; do
+          if [ -n "${NVM_CANDIDATE}" ] && nvm_is_offline_installable "${NVM_CANDIDATE}" "${3-}" "${4-}" 'legacy-only'; then
+            NVM_LEGACY_MATCH="${NVM_CANDIDATE}"
+            break
+          fi
+        done <<EOF_LEGACY_NOMIN
+$(nvm_ls_cached "${PATTERN}" "${NVM_HOOK_LEGACY_SKIP}" 1 1 1 | command awk 'NF { v[++n] = $0 } END { while (n) print v[n--] }')
+EOF_LEGACY_NOMIN
+        if [ -n "${NVM_LEGACY_MATCH}" ]; then
+          if [ "${4-}" != 1 ]; then
+            while IFS= read -r NVM_CANDIDATE; do
+              if [ "${NVM_CANDIDATE}" = "${NVM_LEGACY_MATCH}" ]; then
+                break
+              fi
+              if [ -n "${NVM_CANDIDATE}" ] && nvm_is_offline_installable "${NVM_CANDIDATE}" 1 0; then
+                nvm_echo "${NVM_CANDIDATE}"
+                return 0
+              fi
+            done <<EOF_LEGACY_SRC_NOMIN
+$({ nvm_ls_cached "${PATTERN}" 1 1 0; nvm_echo "${NVM_LEGACY_MATCH}"; } | nvm_sort_versions | command awk 'NF { v[++n] = $0 } END { while (n) print v[n--] }')
+EOF_LEGACY_SRC_NOMIN
+          fi
+          nvm_echo "${NVM_LEGACY_MATCH}"
+          return 0
+        fi
+      fi
+      while IFS= read -r NVM_CANDIDATE; do
+        if [ -n "${NVM_CANDIDATE}" ] && nvm_is_offline_installable "${NVM_CANDIDATE}" "${3-}" "${4-}"; then
+          nvm_echo "${NVM_CANDIDATE}"
+          return 0
+        fi
+      done <<EOF_CANDIDATES
+$(nvm_ls_cached "${PATTERN}" "${3-}" 1 "${4-}" | command awk 'NF { v[++n] = $0 } END { while (n) print v[n--] }')
+EOF_CANDIDATES
+    fi
+    # Then try cached downloads; if no standard archive matched above (e.g. custom hook format or empty dir),
+    # fall back to the newest cached match for diagnostics or custom hook resolution.
+    VERSION=''
+    if [ -n "${NVM_INCLUDE_LEGACY_BIN}" ]; then
+      VERSION="$(nvm_ls_cached "${PATTERN}" "${NVM_HOOK_LEGACY_SKIP}" '' '' 1 | command tail -1)"
+    fi
+    if [ -z "${VERSION}" ]; then
+      VERSION="$(nvm_ls_cached "${PATTERN}" '' '' '' "${NVM_INCLUDE_LEGACY_BIN}" | command tail -1)"
+    fi
   else
     # Then the newest cached version that meets the minimum and can be installed
     local NVM_CANDIDATES
-    NVM_CANDIDATES="$(nvm_offline_cache_candidates "${PATTERN}")"
     local NVM_CANDIDATE
+    local NVM_LEGACY_MATCH
+    NVM_LEGACY_MATCH=''
+    if [ -n "${NVM_INCLUDE_LEGACY_BIN}" ]; then
+      NVM_CANDIDATES="$(nvm_offline_cache_candidates "${PATTERN}" "${NVM_HOOK_LEGACY_SKIP}" 1)"
+      while IFS= read -r NVM_CANDIDATE; do
+        if [ -n "${NVM_CANDIDATE}" ] && nvm_is_offline_installable "${NVM_CANDIDATE}" "${3-}" "${4-}" 'legacy-only'; then
+          NVM_LEGACY_MATCH="${NVM_CANDIDATE}"
+          break
+        fi
+      done <<EOF_LEGACY_CANDIDATES
+$(nvm_filter_min_versions "${NVM_MIN_VERSION}" "${NVM_CANDIDATES}" | command awk 'NF { v[++n] = $0 } END { while (n) print v[n--] }')
+EOF_LEGACY_CANDIDATES
+      if [ -n "${NVM_LEGACY_MATCH}" ]; then
+        if [ "${4-}" != 1 ]; then
+          while IFS= read -r NVM_CANDIDATE; do
+            if [ "${NVM_CANDIDATE}" = "${NVM_LEGACY_MATCH}" ]; then
+              break
+            fi
+            if [ -n "${NVM_CANDIDATE}" ] && nvm_is_offline_installable "${NVM_CANDIDATE}" 1 0; then
+              nvm_echo "${NVM_CANDIDATE}"
+              return 0
+            fi
+          done <<EOF_LEGACY_SRC_CANDIDATES
+$(nvm_filter_min_versions "${NVM_MIN_VERSION}" "${NVM_CANDIDATES}" | command awk 'NF { v[++n] = $0 } END { while (n) print v[n--] }')
+EOF_LEGACY_SRC_CANDIDATES
+        fi
+        nvm_echo "${NVM_LEGACY_MATCH}"
+        return 0
+      fi
+    fi
+    NVM_CANDIDATES="$(nvm_offline_cache_candidates "${PATTERN}" '' "${NVM_INCLUDE_LEGACY_BIN}")"
     while IFS= read -r NVM_CANDIDATE; do
-      if nvm_is_offline_installable "${NVM_CANDIDATE}" "${3-}" "${4-}"; then
+      if [ -n "${NVM_CANDIDATE}" ] && nvm_is_offline_installable "${NVM_CANDIDATE}" "${3-}" "${4-}" "${NVM_INCLUDE_LEGACY_BIN}"; then
         nvm_echo "${NVM_CANDIDATE}"
         return 0
       fi
@@ -6717,6 +6960,12 @@ nvm() {
       command rm -rf \
         "${NVM_CACHE_DIR}/bin/${NVM_SLUG_BINARY}/files" \
         "${NVM_CACHE_DIR}/src/${NVM_SLUG_SOURCE}/files" 2>/dev/null || :
+      case "${NVM_SLUG_BINARY}" in
+        *-linux-x64-musl | *-linux-arm64-musl) ;;
+        *-linux-*-musl)
+          command rm -rf "${NVM_CACHE_DIR}/bin/${NVM_SLUG_BINARY%-musl}/files" 2>/dev/null || :
+        ;;
+      esac
       local NVM_UNINSTALL_FAILED
       NVM_UNINSTALL_FAILED=0
       if ! command rm -rf "${NVM_VERSION_PATH}"; then

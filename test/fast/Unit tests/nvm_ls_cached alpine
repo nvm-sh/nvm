@@ -1,0 +1,102 @@
+#!/bin/sh
+
+WORK=''
+ORIG_NVM_DIR="${NVM_DIR-}"
+cleanup() {
+  if [ -n "${ORIG_NVM_DIR}" ]; then NVM_DIR="${ORIG_NVM_DIR}"; export NVM_DIR; else unset NVM_DIR; fi
+  [ -z "${WORK}" ] || command rm -rf "${WORK}"
+  unset -f nvm_get_os nvm_get_arch nvm_filter_installed_versions nvm_has_system_node nvm_has_system_iojs
+}
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+WORK="$(mktemp -d)" || die 'could not create temp dir'
+NVM_DIR="${WORK}/nvm"
+export NVM_DIR
+unset NVM_INSTALL_THIRD_PARTY_HOOK NVM_ONLY NVM_ONLY_SELECTED
+command mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+TEST_ARCH='ppc64le-musl'
+nvm_get_os() { nvm_echo 'linux'; }
+nvm_get_arch() { nvm_echo "${TEST_ARCH}"; }
+nvm_filter_installed_versions() { command cat; }
+nvm_has_system_node() { return 1; }
+nvm_has_system_iojs() { return 1; }
+
+# On Alpine ppc64le-musl, nvm_ls_cached matches only the musl cache entry.
+command mkdir -p \
+  "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le" \
+  "$(nvm_cache_dir)/bin/node-v22.15.0-linux-ppc64le-musl" || die 'could not seed ppc64le cache dirs'
+ACTUAL="$(nvm_ls_cached '')"
+[ "${ACTUAL}" = 'v22.15.0' ] || die "Alpine ppc64le-musl cache listing: expected >v22.15.0<, got >${ACTUAL}<"
+
+# On Alpine armv7l-musl, pre-merge arm-pi-musl cached binaries are listed and
+# resolved by nvm_offline_version (while merged arm-pi-musl entries are ignored).
+command rm -rf "$(nvm_cache_dir)" || die 'could not reset cache dir'
+TEST_ARCH='armv7l-musl'
+SLUG_PRE='node-v0.12.18-linux-arm-pi-musl'
+COMP_PRE="$(nvm_get_artifact_compression v0.12.18)"
+COMP_17="$(nvm_get_artifact_compression v0.12.17)"
+COMP_22="$(nvm_get_artifact_compression v22.14.0)"
+command mkdir -p \
+  "$(nvm_cache_dir)/bin/${SLUG_PRE}" \
+  "$(nvm_cache_dir)/src/node-v0.12.17" \
+  "$(nvm_cache_dir)/bin/node-v22.14.0-linux-arm-pi-musl" \
+  "$(nvm_cache_dir)/bin/node-v22.15.0-linux-armv7l-musl" || die 'could not seed armv7l-musl cache dirs'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/${SLUG_PRE}/${SLUG_PRE}.${COMP_PRE}" || die 'could not seed arm-pi-musl archive'
+nvm_echo placeholder > "$(nvm_cache_dir)/src/node-v0.12.17/node-v0.12.17.${COMP_17}" || die 'could not seed v0.12.17 src archive'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.14.0-linux-arm-pi-musl/node-v22.14.0-linux-arm-pi-musl.${COMP_22}" || die 'could not seed merged arm-pi-musl archive'
+
+ACTUAL="$(nvm_ls_cached '' | tr '\n' ' ')"
+[ "${ACTUAL}" = 'v0.12.17 v0.12.18 v22.15.0 ' ] || die "Alpine armv7l-musl cache listing: expected >v0.12.17 v0.12.18 v22.15.0 <, got >${ACTUAL}<"
+
+OFFLINE_VER="$(nvm_offline_version '0.12' '' 0 1)" || die 'nvm_offline_version 0.12 -b failed on armv7l-musl'
+[ "${OFFLINE_VER}" = 'v0.12.18' ] || die "Alpine armv7l-musl offline -b: expected >v0.12.18<, got >${OFFLINE_VER}<"
+
+# With -s (skip binary), offline resolution skips binary-only arm-pi-musl v0.12.18 for v0.12.17 source.
+OFFLINE_SRC="$(nvm_offline_version '0.12' '' 1 0)" || die 'nvm_offline_version 0.12 -s failed on armv7l-musl'
+[ "${OFFLINE_SRC}" = 'v0.12.17' ] || die "Alpine armv7l-musl offline -s: expected >v0.12.17<, got >${OFFLINE_SRC}<"
+
+# With -s (skip binary) on merged versions, binary-only armv7l-musl v22.15.0 is skipped for v22.14.0 source.
+command mkdir -p "$(nvm_cache_dir)/src/node-v22.14.0" || die 'could not seed v22.14.0 src dir'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/node-v22.15.0-linux-armv7l-musl/node-v22.15.0-linux-armv7l-musl.${COMP_22}" || die 'could not seed v22.15.0 armv7l-musl archive'
+nvm_echo placeholder > "$(nvm_cache_dir)/src/node-v22.14.0/node-v22.14.0.${COMP_22}" || die 'could not seed v22.14.0 src archive'
+OFFLINE_SRC_22="$(nvm_offline_version '22' '' 1 0)" || die 'nvm_offline_version 22 -s failed on armv7l-musl'
+[ "${OFFLINE_SRC_22}" = 'v22.14.0' ] || die "Alpine armv7l-musl offline -s 22: expected >v22.14.0<, got >${OFFLINE_SRC_22}<"
+
+# With a third-party hook and -s when only a musl binary cache exists, keep the
+# version resolvable so the hook is still invoked with source preference.
+command rm -rf "$(nvm_cache_dir)/src/node-v22.14.0" || die 'could not remove v22.14.0 src'
+HOOK_VER="$(NVM_INSTALL_THIRD_PARTY_HOOK=/bin/true nvm_offline_version '22' '' 1 0)" || die 'hook -s binary-only fallback failed'
+[ "${HOOK_VER}" = 'v22.15.0' ] || die "hook -s binary-only fallback: expected >v22.15.0<, got >${HOOK_VER}<"
+
+# nvm uninstall on newly suffixed Alpine arches also cleans legacy unsuffixed bin/.../files
+# while keeping downloaded tarballs intact.
+TEST_ARCH='ppc64le-musl'
+command rm -rf "$(nvm_cache_dir)" "${NVM_DIR}/versions" || die 'could not reset uninstall fixture'
+command mkdir -p \
+  "${NVM_DIR}/versions/node/v22.14.0/bin" \
+  "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/files" \
+  "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le-musl/files" || die 'could not seed uninstall fixture'
+nvm_echo '#!/bin/sh' > "${NVM_DIR}/versions/node/v22.14.0/bin/node" || die 'could not seed node binary'
+command chmod +x "${NVM_DIR}/versions/node/v22.14.0/bin/node" || die 'could not chmod node binary'
+nvm_echo tarball > "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/node-v22.14.0-linux-ppc64le.tar.xz" || die 'could not seed legacy tarball'
+nvm uninstall v22.14.0 >/dev/null 2>&1 || die 'nvm uninstall v22.14.0 failed'
+[ ! -e "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/files" ] || die 'nvm uninstall should remove legacy unsuffixed bin/.../files'
+[ ! -e "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le-musl/files" ] || die 'nvm uninstall should remove musl bin/.../files'
+[ -f "$(nvm_cache_dir)/bin/node-v22.14.0-linux-ppc64le/node-v22.14.0-linux-ppc64le.tar.xz" ] || die 'nvm uninstall must preserve cached tarball'
+TEST_ARCH='armv7l-musl'
+
+# Pre-merge alpha version (< v4.0.0) mapped to arm-pi-musl is unconditionally verified in both slug and cache.
+command rm -rf "$(nvm_cache_dir)" || die 'could not reset cache dir'
+ALPHA_SLUG="$(nvm_get_download_slug node binary v3.0.0-alpha.0.0.0)"
+[ "${ALPHA_SLUG}" = 'node-v3.0.0-alpha.0.0.0-linux-arm-pi-musl' ] || die "Alpine arm-pi-musl alpha slug: expected >node-v3.0.0-alpha.0.0.0-linux-arm-pi-musl<, got >${ALPHA_SLUG}<"
+ALPHA_COMP="$(nvm_get_artifact_compression v3.0.0-alpha.0.0.0)"
+command mkdir -p "$(nvm_cache_dir)/bin/${ALPHA_SLUG}" || die 'could not seed alpha arm-pi-musl dir'
+nvm_echo placeholder > "$(nvm_cache_dir)/bin/${ALPHA_SLUG}/${ALPHA_SLUG}.${ALPHA_COMP}" || die 'could not seed alpha arm-pi-musl archive'
+ACTUAL="$(NVM_ONLY=alpha nvm_ls_cached '3.0.0-alpha.0.0.0')"
+[ "${ACTUAL}" = 'v3.0.0-alpha.0.0.0' ] || die "Alpine arm-pi-musl alpha cache listing: expected >v3.0.0-alpha.0.0.0<, got >${ACTUAL}<"
