@@ -1,0 +1,49 @@
+#!/bin/sh
+
+RELEASE_NOTES="${PWD}/../../../release-notes.sh"
+WORK="$(mktemp -d)" || exit 1
+
+cleanup() {
+  cd / && rm -rf "${WORK}"
+}
+trap cleanup 0
+die() { echo "$@"; exit 1; }
+
+export HOME="${WORK}/home"
+export GIT_CONFIG_NOSYSTEM=1
+unset XDG_CONFIG_HOME GIT_DIR GIT_WORK_TREE
+export NVM_RELEASE_NOTES_SKIP_PRS=1
+
+git_commit() {
+  git -c user.name=nvm -c user.email=nvm@example.invalid -c commit.gpgsign=false commit --quiet --allow-empty -m "$1" || die "failed to commit '$1'"
+}
+
+mkdir -p "${HOME}" "${WORK}/repo" || die 'failed to create the scratch dirs'
+cd "${WORK}/repo" || die 'failed to enter the scratch repo'
+git init --quiet . || die 'failed to create the scratch repo'
+
+git_commit 'v0.0.1'
+PREV_REF="$(git rev-parse HEAD)" || die 'failed to resolve the previous release'
+git_commit '[New] a feature'
+git_commit '[Breaking] nvm foo: refuse bar'
+git_commit '[Fix] a fix'
+
+EXPECTED_OUTPUT="$(printf '%s\n' \
+  'v0.0.2' \
+  '' \
+  'Breaking Changes' \
+  '' \
+  ' - nvm foo: refuse bar' \
+  '' \
+  'New Stuff' \
+  '' \
+  ' - a feature' \
+  '' \
+  'Bug Fixes' \
+  '' \
+  ' - a fix')"
+
+STDERR_FILE="${WORK}/stderr"
+OUTPUT="$("${RELEASE_NOTES}" v0.0.2 "${PREV_REF}" 2>"${STDERR_FILE}")" || die "release-notes.sh failed: $(cat "${STDERR_FILE}")"
+[ "_${OUTPUT}" = "_${EXPECTED_OUTPUT}" ] || die "expected >${EXPECTED_OUTPUT}<, got >${OUTPUT}<"
+[ ! -s "${STDERR_FILE}" ] || die "expected no warnings, got >$(cat "${STDERR_FILE}")<"

@@ -90,6 +90,7 @@ git log --no-merges --format='%H %s' "${PREV_REF}..${END_REF}" | LC_ALL=C sed "s
         *) continue ;; # a version bump commit
       esac
     ;;
+    '[breaking] '*)                     KEY='breaking'   TEXT="${STRIPPED}" ;;
     '[new] '*)                          KEY='new'        TEXT="${STRIPPED}" ;;
     '[fix] '* | '[patch] '*)            KEY='fix'        TEXT="${STRIPPED}" ;;
     '[refactor] '*)                     KEY='refactor'   TEXT="${STRIPPED}" ;;
@@ -148,6 +149,7 @@ print_section() {
 }
 
 printf '%s\n' "${NEW_VERSION}"
+print_section 'breaking' 'Breaking Changes' &&
 print_section 'new' 'New Stuff' &&
 print_section 'fix' 'Bug Fixes' &&
 print_section 'refactor' 'Refactors' &&
