@@ -2963,23 +2963,31 @@ nvm_prune() {
   NVM_CANDIDATES="$(nvm_ls | command awk '{
     if ($1 == "system") next
     for (i = 1; i <= NF; i++) {
-      if ($i ~ /^(iojs-)?v[0-9]+\.[0-9]+\.[0-9]+$/) {
+      if ($i ~ /^(iojs-)?v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/) {
         v = $i
         sub(/^(iojs-)?v/, "", v)
+        # A prerelease sorts before the release of the same version, so the
+        # rank field makes v20.0.0-rc.1 older than v20.0.0 without touching
+        # the numeric fields the grouping below reads.
+        rank = 0
+        if (v ~ /-/) {
+          rank = -1
+          sub(/-.*$/, "", v)
+        }
         split(v, p, ".")
-        print p[1], p[2], p[3], $i
+        print p[1], p[2], p[3], rank, $i
       }
     }
   }' | while IFS= read -r NVM_PRUNE_VERSION; do
     if nvm_validate_install "${NVM_PRUNE_VERSION##* }" 2>/dev/null; then
       nvm_echo "${NVM_PRUNE_VERSION}"
     fi
-  done | command sort -k1,1n -k2,2n -k3,3n | command awk -v minor="${NVM_KEEP_MINOR}" '{
-    key = ($4 ~ /^iojs-/ ? "iojs" : "node") " " $1
+  done | command sort -k1,1n -k2,2n -k3,3n -k4,4n | command awk -v minor="${NVM_KEEP_MINOR}" '{
+    key = ($5 ~ /^iojs-/ ? "iojs" : "node") " " $1
     if (minor == 1 || $1 == 0) key = key "." $2
     if (key == prev) print last
     prev = key
-    last = $4
+    last = $5
   }')"
 
   NVM_PROTECTED=" $(nvm_ls_current) "

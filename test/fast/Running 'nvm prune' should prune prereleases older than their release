@@ -1,0 +1,51 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+. ../../nvm.sh
+
+nvm_ls() {
+  echo "       v18.20.5"
+  echo "       v18.20.7"
+  echo "       v20.0.0-rc.1"
+  echo "       v20.0.0"
+  echo "       v21.0.0-nightly20240514"
+}
+
+# Ignore any aliases in the real NVM_DIR.
+nvm_alias_path() {
+  echo /nonexistent
+}
+
+nvm_ls_current() {
+  echo "none"
+}
+
+nvm_is_version_installed() {
+  return 0
+}
+
+nvm_validate_install() {
+  nvm_is_version_installed "$@"
+}
+
+UNINSTALLED_VERSIONS=""
+nvm() {
+  if [ "$1" = "uninstall" ]; then
+    UNINSTALLED_VERSIONS="${UNINSTALLED_VERSIONS} $2"
+    return 0
+  fi
+  echo "nvm called with unexpected args: $*"
+}
+
+# A prerelease is older than the release of the same version, so v20.0.0-rc.1
+# is replaced by v20.0.0, while a prerelease that is the only install of its
+# line (v21.0.0-nightly...) is the newest install of that line and stays.
+nvm_prune --force
+
+EXPECTED=" v18.20.5 v20.0.0-rc.1"
+if [ "${UNINSTALLED_VERSIONS}" != "${EXPECTED}" ]; then
+  die "Expected uninstalled: '${EXPECTED}', got: '${UNINSTALLED_VERSIONS}'"
+fi
+
+echo "All tests passed"
