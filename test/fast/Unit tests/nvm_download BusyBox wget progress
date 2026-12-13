@@ -1,0 +1,54 @@
+#!/bin/sh
+
+die() { echo "$@" >&2; exit 1; }
+WORK="$(mktemp -d)" || die 'could not create temporary directory'
+trap 'command rm -rf "${WORK}"' 0
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+set --
+unset NVM_AUTH_HEADER
+
+cat > "${WORK}/wget" <<'WGET' || die 'could not write wget'
+#!/bin/sh
+if [ "$1" = '--help' ]; then
+  echo "${BANNER}" >&2
+  exit "${HELP_STATUS}"
+fi
+echo "$*"
+WGET
+chmod +x "${WORK}/wget" || die 'could not make wget executable'
+ORIGINAL_PATH="${PATH}"
+export PATH="${WORK}:${PATH}"
+nvm_has_executable() { [ "$1" = wget ]; }
+
+check_download() {
+  local ACTUAL
+  ACTUAL="$(nvm_download -L -C - "$1" https://example.test/node.tar.xz -o out)" || die "download failed for ${BANNER} $1"
+  [ "${ACTUAL}" = "-c ${2:+${2} }https://example.test/node.tar.xz -O out" ] || die "unexpected wget arguments for ${BANNER} $1: >${ACTUAL}<"
+}
+
+export HELP_STATUS=1
+export BANNER='BusyBox v1.37.0 (fake) multi-call binary.'
+
+# Standalone BusyBox ash can bypass PATH. Check the mock before passing a URL.
+if [ "$(command wget --help 2>&1 </dev/null)" != "${BANNER}" ]; then
+  [ "$("${WORK}/wget" --help 2>&1 </dev/null)" = "${BANNER}" ] || die 'broken wget mock'
+  [ -z "${NVM_WGET_TEST_REEXEC-}" ] || die 'could not use the wget mock'
+  for ALT_SH in /bin/sh bash dash zsh; do
+    if [ "$("${ALT_SH}" -c 'command wget --help' 2>&1 </dev/null)" = "${BANNER}" ]; then
+      PATH="${ORIGINAL_PATH}" NVM_WGET_TEST_REEXEC=1 "${ALT_SH}" "$0"
+      exit $?
+    fi
+  done
+  echo 'no shell honors the wget PATH mock; skipping'
+  exit 0
+fi
+
+check_download --progress-bar ''
+check_download -sS -q
+
+HELP_STATUS=0
+BANNER='GNU Wget 1.21.4'
+check_download --progress-bar --progress=bar
+check_download -sS -nv

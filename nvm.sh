@@ -267,13 +267,24 @@ nvm_download() {
         continue
       fi
       case "${NVM_DOWNLOAD_WGET_ARG}" in
-        '--progress-bar') set -- "$@" '--progress=bar' ;;
+        '--progress-bar')
+          # BusyBox wget shows progress by default and rejects --progress.
+          case "$(command wget --help 2>&1 </dev/null)" in
+            'BusyBox '*) ;;
+            *) set -- "$@" '--progress=bar' ;;
+          esac
+        ;;
         '--compressed') : ;;
         '--fail') : ;;
         '-L') : ;;
         '-I') set -- "$@" '--server-response' ;;
         '-s') set -- "$@" '-q' ;;
-        '-sS') set -- "$@" '-nv' ;;
+        '-sS')
+          case "$(command wget --help 2>&1 </dev/null)" in
+            'BusyBox '*) set -- "$@" '-q' ;;
+            *) set -- "$@" '-nv' ;;
+          esac
+        ;;
         '-o') set -- "$@" '-O' ;;
         '-C') NVM_DOWNLOAD_WGET_SKIP=1; set -- "$@" '-c' ;;
         *) set -- "$@" "${NVM_DOWNLOAD_WGET_ARG}" ;;

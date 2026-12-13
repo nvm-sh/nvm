@@ -114,6 +114,7 @@ jobs:
                   grep sed gawk coreutils util-linux findutils ncurses \
                   curl wget ca-certificates openssl tar xz gzip git \
                   sudo su-exec libstdc++ libgcc && break
+                [ "$i" -lt 5 ] || exit 1
                 echo "apk add failed, attempt $i/5"; sleep $((i * 5))
               done
               if [ -n "$DASH_VERSION" ]; then
@@ -148,7 +149,7 @@ jobs:
     # libstdc++ than old Alpine ships. nodejs.org has linux-x64-musl only from
     # v22.23.3/v24.20.0/v26.8.0, and arm64-musl exists only on unofficial-builds, from
     # v20.20.1/v22.21.1/v24.9.0 (built on modern Alpine), so those pin modern Alpine.
-    name: "musl-binary ${{ matrix.arch }} (alpine ${{ matrix.alpine }}, node ${{ matrix.node }}${{ matrix.official && ', official' || '' }})"
+    name: "musl-binary ${{ matrix.arch }} (alpine ${{ matrix.alpine }}, node ${{ matrix.node }}${{ matrix.official && ', official' || '' }}${{ matrix.busybox && ', BusyBox wget' || '' }})"
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # a passing run takes under a minute
     timeout-minutes: 10
@@ -165,6 +166,7 @@ jobs:
           - { arch: x64, alpine: '3.18', node: v18.20.4 }
           - { arch: x64, alpine: '3.20', node: v20.18.1 }
           - { arch: x64, alpine: '3', node: v22.12.0 }
+          - { arch: x64, alpine: '3', node: v22.23.3, official: true, busybox: true }
           - { arch: x64, alpine: '3', node: v24.20.0, official: true }
           # not v26.8.0, whose musl binary reports itself as v26.8.0-alpha.0.0.0
           - { arch: x64, alpine: '3', node: v26.15.1, official: true }
@@ -213,6 +215,7 @@ jobs:
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e "NODE_VERSION=${{ matrix.node }}" \
+            -e "BUSYBOX_WGET=${{ matrix.busybox || '' }}" \
             -e "OFFICIAL_MIRROR=${{ matrix.official || '' }}" \
             -e "EXPECTED_MIRROR=${{ matrix.official && 'https://nodejs.org/dist' || 'https://unofficial-builds.nodejs.org/download/release' }}" \
             -e "TERM=xterm-256color" \
@@ -223,12 +226,23 @@ jobs:
               # libstdc++/libgcc are load-bearing: the musl node binary
               # dynamically links them, and libatomic too as of v26. No build toolchain: -b forbids
               # the source fallback, so a missing binary is a hard failure.
+              set -- curl wget
+              if [ "${BUSYBOX_WGET}" = "true" ]; then
+                set --
+              fi
               for i in 1 2 3 4 5; do
                 apk add --no-cache \
-                  bash ca-certificates curl wget tar xz gzip \
+                  bash ca-certificates "$@" tar xz gzip \
                   grep sed coreutils libstdc++ libgcc libatomic && break
+                [ "$i" -lt 5 ] || exit 1
                 echo "apk add failed, attempt $i/5"; sleep $((i * 5))
               done
+              if [ "${BUSYBOX_WGET}" = "true" ]; then
+                if command -v curl || ! wget --help 2>&1 | grep -q "^BusyBox "; then
+                  echo "expected only BusyBox wget" >&2
+                  exit 1
+                fi
+              fi
               export NVM_DIR=/workspace
               unset NVM_BIN NVM_INC NVM_CD_FLAGS
               # Official entries use the default mirror; nodejs.org has no musl
@@ -236,10 +250,19 @@ jobs:
               if [ "${OFFICIAL_MIRROR}" != "true" ]; then
                 export NVM_NODEJS_ORG_MIRROR=https://unofficial-builds.nodejs.org/download/release
               fi
-              . /workspace/nvm.sh --no-use
+              set -- --no-use
+              . /workspace/nvm.sh
               # unofficial-builds has the official versions too, so the install
               # succeeding does not show which mirror it used
               [ "$(nvm_get_mirror node std)" = "$EXPECTED_MIRROR" ] || { echo "wrong mirror: $(nvm_get_mirror node std)"; exit 1; }
+              if [ "${BUSYBOX_WGET}" = "true" ]; then
+                # Exercise the --no-progress translation on a small file.
+                set +x
+                output="$(nvm_download -L -sS "$EXPECTED_MIRROR/$NODE_VERSION/SHASUMS256.txt" -o /tmp/SHASUMS256.txt 2>&1)" || { echo "$output" >&2; exit 1; }
+                [ -s /tmp/SHASUMS256.txt ]
+                [ -z "$output" ] || { echo "unexpected wget output: $output" >&2; exit 1; }
+                set -x
+              fi
               nvm install -b --skip-default-packages "$NODE_VERSION"
               nvm use "$NODE_VERSION"
               [ "$(node -v)" = "$NODE_VERSION" ] || { echo "version mismatch: $(node -v)"; exit 1; }
