@@ -1099,29 +1099,43 @@ set -e
 
 ## Installing nvm on Alpine Linux
 
-In order to provide the best performance (and other optimizations), nvm will download and install pre-compiled binaries for Node (and npm) when you run `nvm install X`. The Node project compiles, tests and hosts/provides these pre-compiled binaries which are built for mainstream/traditional Linux distributions (such as Debian, Ubuntu, [CentOS](https://www.centos.org), [RedHat](https://www.redhat.com) et al).
+[Alpine Linux](https://www.alpinelinux.org) uses [musl libc](https://www.musl-libc.org/) and provides many command-line tools through [BusyBox](https://www.busybox.net/). On Alpine, nvm requests a `musl` build of Node.js even if you have installed a glibc compatibility layer such as `gcompat`.
 
-[Alpine Linux](https://www.alpinelinux.org), unlike mainstream/traditional Linux distributions, is based on [BusyBox](https://www.busybox.net/), a very compact (~5MB) Linux distribution. BusyBox (and thus Alpine Linux) uses a different C/C++ stack to most mainstream/traditional Linux distributions - [musl](https://www.musl-libc.org/). This makes binary programs built for such mainstream/traditional distributions incompatible with Alpine Linux, so nvm requests a `musl` build instead, even if a glibc compatibility layer like `gcompat` is installed. nodejs.org publishes those only for some recent `x64` releases, so for anything else the download 404s and `nvm install X` falls back to compiling from source, unless you point it at a mirror that has one (see [Platforms without official binaries](#platforms-without-official-binaries)).
-
-There is a `-s` flag for `nvm install` which requests nvm download Node source and compile it locally.
-
-If installing nvm on Alpine Linux *is* still what you want or need to do, you should be able to achieve this by running the following from your Alpine Linux shell, depending on which version you are using:
+nodejs.org publishes `linux-x64-musl` binaries for some releases in the v22, v24, and v26 lines. For available versions and alternatives, including `arm64`, see [Platforms without official binaries](#platforms-without-official-binaries).
 
 ### Alpine Linux 3.13+
+
+This example installs a precompiled binary on a current `x86_64` Alpine release (such as the `alpine:3` Docker image). The binary needs `libstdc++` and `libgcc`, and Node.js v26 also needs `libatomic`. Older Alpine releases may not provide a recent enough `libstdc++` for these binaries.
+
 ```sh
-apk add -U curl bash ca-certificates openssl ncurses coreutils python3 make gcc g++ libgcc linux-headers grep util-linux binutils findutils
+apk add --no-cache bash ca-certificates curl libstdc++ libgcc libatomic
+export NVM_DIR="$HOME/.nvm"
+mkdir -p "$NVM_DIR"
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash
+. "$NVM_DIR/nvm.sh"
+nvm install -b v24.20.0
+node -v
+npm -v
+```
+
+The `-b` flag makes the installation fail if nvm cannot install a binary. By default, `nvm install` falls back to compiling from source. For example, if the mirror's checksum list has no entry for the requested binary, nvm cannot verify it and falls back to source.
+
+To compile Node.js, add the build tools below before running `nvm install`. Use `nvm install -s` to skip the binary download altogether.
+
+```sh
+apk add --no-cache openssl ncurses coreutils python3 make gcc g++ linux-headers grep util-linux binutils findutils
 ```
 
 ### Alpine Linux 3.5 - 3.12
+
+For older Node.js releases that require Python 2 to build from source, install the following packages before installing nvm.
+
 ```sh
 apk add -U curl bash ca-certificates openssl ncurses coreutils python2 make gcc g++ libgcc linux-headers grep util-linux binutils findutils
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash
 ```
 
-_Note: Alpine 3.5 can only install NodeJS versions up to v6.9.5, Alpine 3.6 can only install versions up to v6.10.3, Alpine 3.7 installs versions up to v8.9.3, Alpine 3.8 installs versions up to v8.14.0, Alpine 3.9 installs versions up to v10.19.0, Alpine 3.10 installs versions up to v10.24.1, Alpine 3.11 installs versions up to v12.22.6, Alpine 3.12 installs versions up to v12.22.12, Alpine 3.13 & 3.14 install versions up to v14.20.0, Alpine 3.15 & 3.16 install versions up to v16.16.0 (**These are all versions on the main branch**). Alpine 3.5 - 3.12 required the package [`python2`](https://www.python.org/) to build NodeJS, as they are older versions to build. Alpine 3.13+ requires `python3` to successfully build newer NodeJS versions, but you can use `python2` with Alpine 3.13+ if you need to build versions of node supported in Alpine 3.5 - 3.15, you just need to specify what version of NodeJS you need to install in the package install script._
-
-The Node project now publishes an official `linux-x64-musl` binary for some recent releases (v22.23.3+, v24.20.0+, and v26.8.0+; no v23 or v25 release has one). There is no official `arm64` musl binary.
+The version of Node.js in Alpine's package repository does not limit the versions nvm can install. Building newer versions of Node.js from source may require a newer compiler or Python version.
 
 As a potential alternative, [@mhart](https://github.com/mhart) (a Node contributor) has some [Docker images for Alpine Linux with Node and optionally, npm, pre-installed](https://github.com/mhart/alpine-node).
 
