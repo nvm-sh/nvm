@@ -6048,8 +6048,13 @@ nvm() {
         nvm_err "OS version: ${NVM_OS_VERSION}"
       fi
       if nvm_has "awk"; then
-        nvm_err "awk: $(nvm_command_info awk), $({ command awk --version 2>/dev/null || command awk -W version; } \
-          | command head -n 1)"
+        local NVM_AWK_VERSION
+        NVM_AWK_VERSION="$(command awk --help 2>&1 </dev/null | command head -n 1)" || :
+        case "${NVM_AWK_VERSION}" in
+          'BusyBox '*) ;;
+          *) NVM_AWK_VERSION="$({ command awk --version 2>/dev/null || command awk -W version; } | command head -n 1)" ;;
+        esac
+        nvm_err "awk: $(nvm_command_info awk), ${NVM_AWK_VERSION}"
       else
         nvm_err "awk: not found"
       fi
@@ -6059,7 +6064,13 @@ nvm() {
         nvm_err "curl: not found"
       fi
       if nvm_has "wget"; then
-        nvm_err "wget: $(nvm_command_info wget), $(command wget -V | command head -n 1)"
+        local NVM_WGET_VERSION
+        NVM_WGET_VERSION="$(command wget --help 2>&1 </dev/null | command head -n 1)" || :
+        case "${NVM_WGET_VERSION}" in
+          'BusyBox '*) ;;
+          *) NVM_WGET_VERSION="$(command wget -V | command head -n 1)" ;;
+        esac
+        nvm_err "wget: $(nvm_command_info wget), ${NVM_WGET_VERSION}"
       else
         nvm_err "wget: not found"
       fi

@@ -261,6 +261,14 @@ jobs:
                 output="$(nvm_download -L -sS "$EXPECTED_MIRROR/$NODE_VERSION/SHASUMS256.txt" -o /tmp/SHASUMS256.txt 2>&1)" || { echo "$output" >&2; exit 1; }
                 [ -s /tmp/SHASUMS256.txt ]
                 [ -z "$output" ] || { echo "unexpected wget output: $output" >&2; exit 1; }
+
+                # nvm debug reports versions on stderr and returns 42.
+                status=0
+                debug="$(SHELL=/bin/sh nvm debug 2>&1)" || status=$?
+                [ "$status" = 42 ] || { echo "$debug" >&2; exit 1; }
+                for tool in awk wget; do
+                  echo "$debug" | grep -q "^${tool}: .*, BusyBox " || { echo "$debug" >&2; exit 1; }
+                done
                 set -x
               fi
               nvm install -b --skip-default-packages "$NODE_VERSION"

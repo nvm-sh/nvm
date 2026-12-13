@@ -1,0 +1,81 @@
+#!/bin/sh
+
+die() { echo "$@" >&2; exit 1; }
+WORK="$(mktemp -d)" || die 'could not create temporary directory'
+trap 'command rm -rf "${WORK}"' 0
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+set --
+export SHELL=/bin/sh
+npm() { :; }
+
+# A directory name containing "busybox" does not identify the tools in it.
+BIN="${WORK}/busybox tools"
+mkdir "${BIN}" || die 'could not create bin directory'
+export ORIGINAL_PATH="${PATH}"
+cat > "${BIN}/tool" <<'TOOL' || die 'could not write fake tool'
+#!/bin/sh
+case "${0##*/} $1" in
+  'awk --help' | 'wget --help')
+    echo "${BANNER}" >&2
+    echo 'unexpected usage text' >&2
+  ;;
+  'awk --version')
+    [ "${AWK_FALLBACK}" = 0 ] || exit 1
+    echo 'awk standalone'
+  ;;
+  'awk -W')
+    [ "$2" = version ] || exit 1
+    echo 'awk fallback'
+  ;;
+  'wget -V')
+    echo 'wget standalone'
+  ;;
+  'awk '*) PATH="${ORIGINAL_PATH}" exec awk "$@" ;;
+  *) exit 1 ;;
+esac
+TOOL
+chmod +x "${BIN}/tool" || die 'could not make tool executable'
+ln -s tool "${BIN}/awk" || die 'could not link awk'
+ln -s tool "${BIN}/wget" || die 'could not link wget'
+export PATH="${BIN}:${PATH}"
+
+check_debug() {
+  local OUTPUT
+  OUTPUT="$(nvm debug 2>&1 </dev/null)"
+  [ "$?" = 42 ] || die 'nvm debug should exit 42'
+  case "${OUTPUT}" in
+    *'unexpected usage text'*) die "unexpected diagnostic: ${OUTPUT}" ;;
+  esac
+  nvm_echo "${OUTPUT}" | command grep '^awk: ' | command grep -Fq ", $1" || die "wrong awk version: ${OUTPUT}"
+  nvm_echo "${OUTPUT}" | command grep '^wget: ' | command grep -Fq ", $2" || die "wrong wget version: ${OUTPUT}"
+}
+
+export AWK_FALLBACK=0
+
+# Standalone BusyBox ash can run either applet instead of its PATH mock.
+if [ "$(command awk --version 2>/dev/null </dev/null)" != 'awk standalone' ] \
+  || [ "$(command wget -V 2>/dev/null </dev/null)" != 'wget standalone' ]; then
+  [ "$("${BIN}/awk" --version)" = 'awk standalone' ] || die 'broken awk mock'
+  [ "$("${BIN}/wget" -V)" = 'wget standalone' ] || die 'broken wget mock'
+  [ -z "${NVM_DEBUG_TEST_REEXEC-}" ] || die 'could not use the awk and wget mocks'
+  for ALT_SH in /bin/sh bash dash zsh; do
+    if [ "$("${ALT_SH}" -c 'command awk --version' 2>/dev/null </dev/null)" = 'awk standalone' ] \
+      && [ "$("${ALT_SH}" -c 'command wget -V' 2>/dev/null </dev/null)" = 'wget standalone' ]; then
+      PATH="${ORIGINAL_PATH}" NVM_DEBUG_TEST_REEXEC=1 "${ALT_SH}" "$0"
+      exit $?
+    fi
+  done
+  echo 'no shell honors the awk and wget PATH mocks; skipping'
+  exit 0
+fi
+
+export BANNER='BusyBox v9.9.9 (fake) multi-call binary.'
+check_debug "${BANNER}" "${BANNER}"
+
+BANNER='Standalone tool help'
+check_debug 'awk standalone' 'wget standalone'
+
+AWK_FALLBACK=1
+check_debug 'awk fallback' 'wget standalone'
