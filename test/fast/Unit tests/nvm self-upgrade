@@ -1,0 +1,991 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    chmod -R u+w "${TEST_ROOT}" 2>/dev/null || :
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+
+trap cleanup 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_PREFIX \
+  GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+  GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM \
+  GIT_TEMPLATE_DIR XDG_CONFIG_HOME GIT_ALLOW_PROTOCOL GIT_PROTOCOL_FROM_USER
+
+GIT_AUTHOR_NAME='nvm-test'
+GIT_AUTHOR_EMAIL='nvm-test@example.invalid'
+GIT_COMMITTER_NAME='nvm-test'
+GIT_COMMITTER_EMAIL='nvm-test@example.invalid'
+export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+
+REPO_ROOT="$(cd ../../.. && pwd)"
+NVM_SH_PATH="${REPO_ROOT}/nvm.sh"
+
+export NVM_DIR="${REPO_ROOT}"
+: nvm.sh
+set -- --no-use
+\. "${NVM_SH_PATH}"
+set --
+\. ../../common.sh
+
+TEST_ROOT="$(mktemp -d)" \
+  || die 'failed to create temp test root'
+TEST_ROOT="$(cd -P "${TEST_ROOT}" && pwd -P)" || die 'failed to resolve physical TEST_ROOT'
+umask 022
+mkdir -p "${TEST_ROOT}/empty-home" "${TEST_ROOT}/empty-template"
+HOME="${TEST_ROOT}/empty-home"
+XDG_CONFIG_HOME="${TEST_ROOT}/empty-home/.config"
+GIT_CONFIG_GLOBAL='/dev/null'
+GIT_CONFIG_NOSYSTEM=1
+GIT_TEMPLATE_DIR="${TEST_ROOT}/empty-template"
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_TEMPLATE_DIR
+
+git_in() {
+  GIT_IN_DIR="${1}"
+  shift
+  (cd "${GIT_IN_DIR}" && git -c commit.gpgsign=false -c tag.gpgSign=false "$@") \
+    || die "fixture git command failed in ${GIT_IN_DIR}: $*"
+}
+
+clone_fixture() {
+  CLONE_DST="${1}"
+  CLONE_REF="${2-v8.0.0}"
+  git clone -q "file://${BARE_UPSTREAM}" "${CLONE_DST}" \
+    || die "failed to clone fixture into ${CLONE_DST}"
+  if [ -n "${CLONE_REF}" ]; then
+    git_in "${CLONE_DST}" checkout -q --detach "${CLONE_REF}"
+  fi
+}
+
+mock_tools() {
+  case "${1-}" in
+    git | curl | wget)
+      case " ${2-} " in
+        *" ${1-} "*) return 0 ;;
+        *) return 1 ;;
+      esac
+    ;;
+    *) command -v "${1-}" >/dev/null 2>&1 ;;
+  esac
+}
+
+write_fake_nvm_sh() {
+  FAKE_TARGET="${1}"
+  FAKE_VER="${2}"
+  cat > "${FAKE_TARGET}" <<EOF || die "failed to write fake nvm.sh at ${FAKE_TARGET}"
+nvm_echo() {
+  command printf '%s\n' "\$*"
+}
+nvm_auto() {
+  if [ "\${1-}" = 'use' ]; then
+    NVM_AUTO_USE_CALLED=1
+  fi
+}
+nvm() {
+  case "\${1-}" in
+    "--version" | "-v")
+      nvm_echo '${FAKE_VER}'
+      return 0
+    ;;
+  esac
+  return 0
+}
+nvm_process_parameters() {
+  NVM_RELOAD_ARGS="\$*"
+  NVM_AUTO_MODE='use'
+  while [ "\$#" -ne 0 ]; do
+    case "\$1" in
+      --no-use) NVM_AUTO_MODE='none' ;;
+    esac
+    shift
+  done
+  nvm_auto "\${NVM_AUTO_MODE}"
+}
+nvm_process_parameters "\$@"
+EOF
+}
+
+write_fake_nvm_exec() {
+  cat > "${1}" <<'EOF' || die "failed to write fake nvm-exec at ${1}"
+#!/usr/bin/env bash
+exec "$@"
+EOF
+}
+
+write_fake_bash_completion() {
+  cat > "${1}" <<'EOF' || die "failed to write fake bash_completion at ${1}"
+#!/usr/bin/env bash
+__nvm() { return 0; }
+EOF
+}
+
+parse_dl_args() {
+  DL_OUT=''
+  DL_URL=''
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -o) DL_OUT="$2"; shift 2 ;;
+      http*://*) DL_URL="$1"; shift ;;
+      *) shift ;;
+    esac
+  done
+}
+
+init_script_dir() {
+  mkdir -p "${1}" || die "failed to create script dir ${1}"
+  write_fake_nvm_sh "${1}/nvm.sh" "${2}"
+  if [ -n "${3-}" ]; then
+    printf '#!/bin/sh\n# %s\n' "${3}" > "${1}/nvm-exec" || die "failed to write ${1}/nvm-exec"
+  else
+    write_fake_nvm_exec "${1}/nvm-exec"
+  fi
+  chmod 0755 "${1}/nvm-exec" || die "failed to chmod ${1}/nvm-exec"
+  if [ -n "${4-}" ]; then
+    printf '# %s\n' "${4}" > "${1}/bash_completion" || die "failed to write ${1}/bash_completion"
+  else
+    write_fake_bash_completion "${1}/bash_completion"
+  fi
+}
+
+# 1. Help text documents self-upgrade
+HELP_OUT="$(nvm --help 2>&1)"
+case "${HELP_OUT}" in
+  *'nvm self-upgrade'*) ;;
+  *) die 'nvm --help does not document nvm self-upgrade' ;;
+esac
+
+# 2. Package-manager paths (absolute and relative Cellar/nvm) and non-writable NVM_DIR rejected
+BREW_DIR="${TEST_ROOT}/Cellar/nvm/0.40.0"
+mkdir -p "${BREW_DIR}" || die 'failed to create BREW_DIR'
+write_fake_nvm_sh "${BREW_DIR}/nvm.sh" '8.0.0'
+BREW_DISC="${TEST_ROOT}/brew-disc"
+rm -f "${BREW_DISC}"
+(
+  NVM_DIR="${BREW_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { : > "${BREW_DISC}"; nvm_echo 'v8.1.0'; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'package manager'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'package-manager NVM_DIR should fail with package manager diagnostic'
+[ ! -e "${BREW_DISC}" ] || die 'package-manager refusal must happen before release discovery'
+
+BREW_REL_DISC="${TEST_ROOT}/brew-rel-disc"
+rm -f "${BREW_REL_DISC}"
+(
+  cd "${TEST_ROOT}/Cellar/nvm" || exit 1
+  NVM_DIR='./0.40.0'
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { : > "${BREW_REL_DISC}"; nvm_echo 'v8.1.0'; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'package manager'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'relative Cellar/nvm path must be rejected as package-manager managed'
+[ ! -e "${BREW_REL_DISC}" ] || die 'relative Cellar/nvm refusal must happen before release discovery'
+
+if [ "$(id -u)" -ne 0 ]; then
+  RO_NVM_DIR="${TEST_ROOT}/ro-nvm-dir"
+  mkdir -p "${RO_NVM_DIR}" || die 'failed to create ro-nvm-dir'
+  write_fake_nvm_sh "${RO_NVM_DIR}/nvm.sh" '8.0.0'
+  chmod 0555 "${RO_NVM_DIR}" || die 'failed to chmod ro-nvm-dir'
+  (
+    NVM_DIR="${RO_NVM_DIR}"
+    nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+    nvm_get_latest() { return 99; }
+    try_err nvm self-upgrade
+    [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+    case "${CAPTURED_STDERR}" in
+      *'is not writable'*) ;;
+      *) exit 1 ;;
+    esac
+  ) || { chmod 0755 "${RO_NVM_DIR}"; die 'non-writable NVM_DIR should fail with exit 1'; }
+  chmod 0755 "${RO_NVM_DIR}"
+fi
+
+# 5. Missing tools (none vs git-only on non-git install)
+NO_TOOLS_DIR="${TEST_ROOT}/no-tools"
+mkdir -p "${NO_TOOLS_DIR}"
+write_fake_nvm_sh "${NO_TOOLS_DIR}/nvm.sh" '8.0.0'
+(
+  NVM_DIR="${NO_TOOLS_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" ''; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'You need git, curl, or wget to upgrade nvm.'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'missing git/curl/wget should fail with exit 1'
+
+(
+  NVM_DIR="${NO_TOOLS_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'git'; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'You need curl or wget'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'non-git install with only git available should ask for curl or wget'
+
+# 6. Build local bare upstream git repository (v8.0.0 -> v8.1.0 + prerelease v9.9.9-rc.1)
+BARE_UPSTREAM="${TEST_ROOT}/upstream.git"
+SEED_REPO="${TEST_ROOT}/seed"
+git init -q --bare "${BARE_UPSTREAM}" || die 'failed to init bare upstream'
+mkdir -p "${SEED_REPO}"
+git_in "${SEED_REPO}" init -q
+git_in "${SEED_REPO}" config user.email 'test@example.com'
+git_in "${SEED_REPO}" config user.name 'Test'
+write_fake_nvm_sh "${SEED_REPO}/nvm.sh" '8.0.0'
+write_fake_nvm_exec "${SEED_REPO}/nvm-exec"
+chmod 0755 "${SEED_REPO}/nvm-exec"
+write_fake_bash_completion "${SEED_REPO}/bash_completion"
+git_in "${SEED_REPO}" add nvm.sh nvm-exec bash_completion
+git_in "${SEED_REPO}" commit -qm 'v8.0.0'
+git_in "${SEED_REPO}" tag -a v8.0.0 -m 'v8.0.0'
+
+write_fake_nvm_sh "${SEED_REPO}/nvm.sh" '8.1.0'
+printf '#!/usr/bin/env bash\n# v8.1.0\nexec "$@"\n' > "${SEED_REPO}/nvm-exec"
+chmod 0755 "${SEED_REPO}/nvm-exec"
+printf 'new-in-v8.1.0\n' > "${SEED_REPO}/added.txt"
+git_in "${SEED_REPO}" add nvm.sh nvm-exec added.txt
+git_in "${SEED_REPO}" commit -qm 'v8.1.0'
+git_in "${SEED_REPO}" tag -a v8.1.0 -m 'v8.1.0'
+git_in "${SEED_REPO}" tag -a v9.9.9-rc.1 -m 'prerelease ignored'
+git_in "${SEED_REPO}" remote add origin "${BARE_UPSTREAM}"
+git_in "${SEED_REPO}" push -q origin HEAD --tags
+
+# 5. Gitfile (.git file), missing git executable, and branch checkout refused before discovery
+GITFILE_DIR="${TEST_ROOT}/gitfile"
+mkdir -p "${GITFILE_DIR}" || die 'failed to create gitfile dir'
+write_fake_nvm_sh "${GITFILE_DIR}/nvm.sh" '8.0.0'
+printf 'gitdir: /tmp/fake\n' > "${GITFILE_DIR}/.git" || die 'failed to write gitfile'
+GITFILE_DISC="${TEST_ROOT}/gitfile-disc"
+rm -f "${GITFILE_DISC}"
+(
+  NVM_DIR="${GITFILE_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'git curl'; }
+  nvm_get_latest() { : > "${GITFILE_DISC}"; nvm_echo 'v8.1.0'; }
+  nvm_self_upgrade_script() { return 99; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'not a standard git directory'*) ;;
+    *) exit 1 ;;
+  esac
+) || die '.git gitfile must fail with git-directory diagnostic without script fallback'
+[ ! -e "${GITFILE_DISC}" ] || die '.git gitfile refusal must happen before release discovery'
+
+NOGIT_DIR="${TEST_ROOT}/nogit-bin"
+clone_fixture "${NOGIT_DIR}" v8.0.0
+NOGIT_DISC="${TEST_ROOT}/nogit-disc"
+rm -f "${NOGIT_DISC}"
+(
+  NVM_DIR="${NOGIT_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { : > "${NOGIT_DISC}"; nvm_echo 'v8.1.0'; }
+  nvm_self_upgrade_script() { return 99; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'git` executable was not found'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'git checkout without git executable must fail with missing-git diagnostic'
+[ ! -e "${NOGIT_DISC}" ] || die 'missing git executable refusal must happen before release discovery'
+
+BRANCH_DIR="${TEST_ROOT}/on-branch"
+clone_fixture "${BRANCH_DIR}" ''
+git_in "${BRANCH_DIR}" checkout -q -b custom-branch v8.0.0
+BRANCH_DISC="${TEST_ROOT}/branch-disc"
+rm -f "${BRANCH_DISC}"
+(
+  NVM_DIR="${BRANCH_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'git curl'; }
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_get_latest() { : > "${BRANCH_DISC}"; nvm_echo 'v8.1.0'; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'is on branch "custom-branch"'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'branch checkout must be refused with specific diagnostic'
+[ ! -e "${BRANCH_DISC}" ] || die 'branch refusal must occur before release discovery'
+
+# 9. Git mode: already up to date, newer-than-latest, stale shell reload, and discovery failure (exit 2)
+UPTODATE_DIR="${TEST_ROOT}/git-uptodate"
+clone_fixture "${UPTODATE_DIR}" v8.0.0
+(
+  NVM_DIR="${UPTODATE_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git curl'; }
+  nvm_self_upgrade_git() { return 99; }
+  nvm_get_latest() { nvm_echo 'v8.0.0'; }
+  # Simulate both shell and disk at v8.0.0
+  nvm() {
+    case "${1-}" in
+      '--version' | '-v') nvm_echo '8.0.0'; return 0 ;;
+      'self-upgrade') shift; nvm_self_upgrade "$@" ;;
+    esac
+  }
+  try nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '0' ] || exit 1
+  case "${CAPTURED_STDOUT}" in
+    *'You already have the latest nvm (v8.0.0)'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'already-latest git checkout should succeed without upgrading'
+
+(
+  NVM_DIR="${UPTODATE_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git curl'; }
+  nvm_self_upgrade_git() { return 99; }
+  nvm_get_latest() { nvm_echo 'v0.0.1'; }
+  nvm() {
+    case "${1-}" in
+      '--version' | '-v') nvm_echo '8.0.0'; return 0 ;;
+      'self-upgrade') shift; nvm_self_upgrade "$@" ;;
+    esac
+  }
+  try nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '0' ] || exit 1
+  case "${CAPTURED_STDOUT}" in
+    *'Installed nvm (v8.0.0) is newer than the latest release (v0.0.1)'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'newer-than-latest disk install should skip upgrade cleanly'
+
+# Disk already at v8.0.0 while loaded shell is older (v0.41.0): reload without re-fetching
+(
+  NVM_DIR="${UPTODATE_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git curl'; }
+  nvm_self_upgrade_git() { return 99; }
+  nvm_get_latest() { nvm_echo 'v8.0.0'; }
+  nvm self-upgrade > "${TEST_ROOT}/stale-reload.out" || exit 1
+  [ "$(nvm --version)" = '8.0.0' ] || exit 2
+) || die 'stale shell with up-to-date disk install should reload without re-fetching'
+
+# Release discovery failure exits with code 2
+(
+  NVM_DIR="${UPTODATE_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git curl'; }
+  nvm_get_latest() { return 2; }
+  nvm_self_upgrade_latest_git_tag() { return 1; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '2' ] || exit 1
+) || die 'release discovery failure should return exit 2'
+
+# 10. Git mode: full non-shallow upgrade preserves pwd, passes --no-use, preserves non-shallow history
+FULL_GIT_DIR="${TEST_ROOT}/git-full-upgrade"
+clone_fixture "${FULL_GIT_DIR}" v8.0.0
+(
+  NVM_DIR="${FULL_GIT_DIR}///"
+  ORIG_PWD="$(pwd)"
+  NVM_AUTO_USE_CALLED=0
+  NVM_RELOAD_ARGS=''
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git'; }
+  # Even if loaded shell reports v8.1.0 (e.g. disk was rolled back in another
+  # terminal), disk at v8.0.0 must still be upgraded to v8.1.0!
+  nvm() {
+    case "${1-}" in
+      '--version' | '-v') nvm_echo '8.1.0'; return 0 ;;
+      'self-upgrade') shift; nvm_self_upgrade "$@" ;;
+    esac
+  }
+  nvm self-upgrade > "${TEST_ROOT}/git-full.out" || exit 1
+  OUT="$(cat "${TEST_ROOT}/git-full.out")"
+  case "${OUT}" in
+    *'successfully upgraded'*'v8.1.0'*) ;;
+    *) exit 2 ;;
+  esac
+  [ "$(nvm --version)" = '8.1.0' ] || exit 3
+  [ "$(nvm_self_upgrade_disk_version "${FULL_GIT_DIR}/nvm.sh")" = '8.1.0' ] || exit 4
+  [ "$(pwd)" = "${ORIG_PWD}" ] || exit 5
+  [ "${NVM_AUTO_USE_CALLED}" = '0' ] || exit 6
+  [ "${NVM_RELOAD_ARGS}" = '--no-use' ] || exit 7
+  [ ! -f "${FULL_GIT_DIR}/.git/shallow" ] || exit 8
+  [ -f "${FULL_GIT_DIR}/added.txt" ] || exit 9
+) || die "full git-only self-upgrade failed (code $?)"
+
+# 11. Git mode: shallow clone stays shallow and upgrades cleanly
+SHALLOW_DIR="${TEST_ROOT}/git-shallow"
+git -c advice.detachedHead=false clone -q --depth=1 --branch v8.0.0 "file://${BARE_UPSTREAM}" "${SHALLOW_DIR}" \
+  || die 'failed to create shallow fixture'
+git_in "${SHALLOW_DIR}" checkout -q --detach HEAD
+[ -f "${SHALLOW_DIR}/.git/shallow" ] || die 'expected shallow fixture'
+(
+  NVM_DIR="${SHALLOW_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git curl'; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm self-upgrade >/dev/null || exit 1
+  [ "$(nvm --version)" = '8.1.0' ] || exit 2
+  [ -f "${SHALLOW_DIR}/.git/shallow" ] || exit 3
+) || die "shallow git self-upgrade failed (code $?)"
+
+# User-owned $TEST_ROOT/opt/nvm must NOT be falsely rejected as Homebrew/package manager
+USER_OPT_DIR="${TEST_ROOT}/opt/nvm"
+mkdir -p "${USER_OPT_DIR}" || die 'failed to create user opt/nvm dir'
+write_fake_nvm_sh "${USER_OPT_DIR}/nvm.sh" '8.0.0'
+(
+  NVM_DIR="${USER_OPT_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { nvm_echo 'v8.0.0'; }
+  nvm() {
+    case "${1-}" in
+      '--version' | '-v') nvm_echo '8.0.0'; return 0 ;;
+      'self-upgrade') shift; nvm_self_upgrade "$@" ;;
+    esac
+  }
+  try nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '0' ] || exit 1
+) || die 'user-owned .../opt/nvm should not be rejected as a package manager path'
+
+# 13. Git mode: untracked AND ignored file collisions are NOT overwritten (separate fixtures)
+COLLIDE_DIR="${TEST_ROOT}/git-collide-untracked"
+clone_fixture "${COLLIDE_DIR}" v8.0.0
+printf 'user-precious-untracked\n' > "${COLLIDE_DIR}/added.txt"
+(
+  NVM_DIR="${COLLIDE_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git'; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'added.txt'*'Failed to check out v8.1.0'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'git upgrade must fail at checkout when an untracked file collides'
+[ "$(cat "${COLLIDE_DIR}/added.txt")" = 'user-precious-untracked' ] \
+  || die 'git upgrade overwrote colliding untracked file!'
+
+COLLIDE_IGN_DIR="${TEST_ROOT}/git-collide-ignored"
+clone_fixture "${COLLIDE_IGN_DIR}" v8.0.0
+printf 'user-precious-ignored\n' > "${COLLIDE_IGN_DIR}/added.txt" || die 'failed to write ignored collision fixture'
+mkdir -p "${COLLIDE_IGN_DIR}/.git/info" || die 'failed to create .git/info dir'
+printf 'added.txt\n' >> "${COLLIDE_IGN_DIR}/.git/info/exclude" || die 'failed to write .git/info/exclude'
+(
+  NVM_DIR="${COLLIDE_IGN_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git'; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'added.txt'*'Failed to check out v8.1.0'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'git upgrade must fail at checkout when an ignored file collides'
+[ "$(cat "${COLLIDE_IGN_DIR}/added.txt")" = 'user-precious-ignored' ] \
+  || die 'git upgrade overwrote colliding ignored file!'
+
+# 14. Script mode: download failure and invalid syntax leave existing install untouched (separate fixtures)
+DLFAIL_DIR="${TEST_ROOT}/script-dl-fail"
+init_script_dir "${DLFAIL_DIR}" '8.0.0' 'orig-exec'
+ORIG_DLFAIL_SH="$(cat "${DLFAIL_DIR}/nvm.sh")"
+ORIG_DLFAIL_EXEC="$(cat "${DLFAIL_DIR}/nvm-exec")"
+ORIG_DLFAIL_COMP="$(cat "${DLFAIL_DIR}/bash_completion")"
+(
+  NVM_DIR="${DLFAIL_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm_download() {
+    # Succeed with valid matching artifacts for nvm.sh and nvm-exec, then fail on bash_completion
+    parse_dl_args "$@"
+    case "${DL_URL}" in
+      */nvm.sh) write_fake_nvm_sh "${DL_OUT}" '8.1.0' ;;
+      */nvm-exec) write_fake_nvm_exec "${DL_OUT}" ;;
+      */bash_completion) return 22 ;;
+      *) return 1 ;;
+    esac
+    return 0
+  }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'Failed to download bash_completion'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'partial script download failure should fail with bash_completion download diagnostic'
+[ "$(cat "${DLFAIL_DIR}/nvm.sh")" = "${ORIG_DLFAIL_SH}" ] \
+  || die 'partial script download failure modified existing nvm.sh'
+[ "$(cat "${DLFAIL_DIR}/nvm-exec")" = "${ORIG_DLFAIL_EXEC}" ] \
+  || die 'partial script download failure modified existing nvm-exec'
+[ "$(cat "${DLFAIL_DIR}/bash_completion")" = "${ORIG_DLFAIL_COMP}" ] \
+  || die 'partial script download failure modified existing bash_completion'
+[ -z "$(find "${DLFAIL_DIR}" -name '.nvm-self-upgrade.*' 2>/dev/null)" ] \
+  || die 'partial script download failure left staging dir behind'
+
+SYNFAIL_DIR="${TEST_ROOT}/script-syntax-fail"
+init_script_dir "${SYNFAIL_DIR}" '8.0.0'
+ORIG_SYNFAIL_SH="$(cat "${SYNFAIL_DIR}/nvm.sh")"
+(
+  NVM_DIR="${SYNFAIL_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm_download() {
+    parse_dl_args "$@"
+    printf 'if then broken ((( syntax\n' > "${DL_OUT}"
+    return 0
+  }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'failed syntax validation'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'corrupt downloaded nvm.sh must fail syntax validation'
+[ "$(cat "${SYNFAIL_DIR}/nvm.sh")" = "${ORIG_SYNFAIL_SH}" ] \
+  || die 'syntax-invalid download modified existing nvm.sh'
+[ -z "$(find "${SYNFAIL_DIR}" -name '.nvm-self-upgrade.*' 2>/dev/null)" ] \
+  || die 'syntax-invalid download left staging dir behind'
+[ ! -e "${SYNFAIL_DIR}/.nvm-self-upgrade.lock" ] \
+  || die 'syntax-invalid download left lock directory behind'
+
+# 15. Script mode: full successful upgrade + --no-use reload + permissions preserved
+SCRIPT_DIR="${TEST_ROOT}/script-install"
+init_script_dir "${SCRIPT_DIR}" '8.0.0'
+SCRIPT_URLS="${TEST_ROOT}/script-urls.log"
+: > "${SCRIPT_URLS}" || die 'failed to init script-urls.log'
+(
+  NVM_DIR="${SCRIPT_DIR}"
+  NVM_AUTO_USE_CALLED=0
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm_download() {
+    parse_dl_args "$@"
+    printf '%s\n' "${DL_URL}" >> "${SCRIPT_URLS}"
+    case "${DL_URL}" in
+      */nvm.sh) write_fake_nvm_sh "${DL_OUT}" '8.1.0' ;;
+      */nvm-exec) printf '#!/usr/bin/env bash\n# v8.1.0-exec\nexec "$@"\n' > "${DL_OUT}" ;;
+      */bash_completion) printf '#!/usr/bin/env bash\n# v8.1.0-comp\n__nvm() { return 0; }\n' > "${DL_OUT}" ;;
+      *) return 1 ;;
+    esac
+    return 0
+  }
+  nvm self-upgrade > "${TEST_ROOT}/script-full.out" || exit 1
+  OUT="$(cat "${TEST_ROOT}/script-full.out")"
+  case "${OUT}" in
+    *'successfully upgraded'*'v8.1.0'*) ;;
+    *) exit 2 ;;
+  esac
+  [ "$(nvm --version)" = '8.1.0' ] || exit 3
+  [ "${NVM_AUTO_USE_CALLED}" = '0' ] || exit 4
+) || die "script-mode self-upgrade failed (code $?)"
+[ -x "${SCRIPT_DIR}/nvm-exec" ] || die 'script-mode upgrade did not mark nvm-exec executable'
+grep -Fq '# v8.1.0-exec' "${SCRIPT_DIR}/nvm-exec" \
+  || die 'script-mode upgrade did not replace nvm-exec contents'
+grep -Fq '# v8.1.0-comp' "${SCRIPT_DIR}/bash_completion" \
+  || die 'script-mode upgrade did not replace bash_completion contents'
+grep -Fq 'https://raw.githubusercontent.com/nvm-sh/nvm/v8.1.0/nvm.sh' "${SCRIPT_URLS}" \
+  || die 'script-mode upgrade did not fetch from nvm-sh/nvm raw URL'
+[ -z "$(find "${SCRIPT_DIR}" -name '.nvm-self-upgrade.*' 2>/dev/null)" ] \
+  || die 'script-mode upgrade left staging dir behind'
+
+# Rollback when 2nd mv fails (fails on bash_completion after moving nvm-exec)
+RB_DIR="${TEST_ROOT}/script-rollback"
+init_script_dir "${RB_DIR}" '8.0.0' 'orig-exec' 'orig-comp'
+ORIG_RB_SH="$(cat "${RB_DIR}/nvm.sh")"
+ORIG_RB_EXEC="$(cat "${RB_DIR}/nvm-exec")"
+ORIG_RB_COMP="$(cat "${RB_DIR}/bash_completion")"
+FAIL_MV_BIN="${TEST_ROOT}/fail-mv-bin"
+mkdir -p "${FAIL_MV_BIN}" || die 'failed to create fail-mv-bin'
+REAL_MV="$(command -v mv)"
+RB_REJECT_MARKER="${TEST_ROOT}/rb-mv-rejected"
+RB_PROBE_MARKER="${TEST_ROOT}/rb-mv-probe-hit"
+rm -f "${RB_REJECT_MARKER}" "${RB_PROBE_MARKER}"
+cat > "${FAIL_MV_BIN}/mv" <<'EOF' || die 'failed to write mv shim'
+#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "${NVM_TEST_RB_DIR}/bash_completion" ]; then
+    case "$*" in
+      */bak/* | */.restore.*) ;;
+      *) : > "${NVM_TEST_RB_MARKER}"; exit 1 ;;
+    esac
+  elif [ "$a" = "${NVM_TEST_RB_DIR}/mv-probe-target" ]; then
+    : > "${NVM_TEST_RB_PROBE_MARKER}"
+    exit 1
+  fi
+done
+exec "${NVM_TEST_REAL_MV}" "$@"
+EOF
+chmod 0755 "${FAIL_MV_BIN}/mv" || die 'failed to chmod mv shim'
+MV_RESOLVED="$(
+  PATH="${FAIL_MV_BIN}:${PATH}"
+  export PATH
+  command -v mv 2>/dev/null || :
+)"
+if [ "${MV_RESOLVED}" != 'mv' ]; then
+  # BusyBox standalone mv applet ignores PATH overrides; on all other shells require the shim to be active
+  : > "${RB_DIR}/mv-probe.src" || die 'failed to create mv probe source'
+  ! (
+    NVM_TEST_RB_DIR="${RB_DIR}"
+    NVM_TEST_RB_MARKER="${RB_REJECT_MARKER}"
+    NVM_TEST_RB_PROBE_MARKER="${RB_PROBE_MARKER}"
+    NVM_TEST_REAL_MV="${REAL_MV}"
+    PATH="${FAIL_MV_BIN}:${PATH}"
+    export NVM_TEST_RB_DIR NVM_TEST_RB_MARKER NVM_TEST_RB_PROBE_MARKER NVM_TEST_REAL_MV PATH
+    command mv -f "${RB_DIR}/mv-probe.src" "${RB_DIR}/mv-probe-target" 2>/dev/null
+  ) || die 'mv shim probe unexpectedly succeeded'
+  [ -f "${RB_PROBE_MARKER}" ] || die 'mv shim was not invoked during probe'
+  rm -f "${RB_DIR}/mv-probe.src" "${RB_DIR}/mv-probe-target" "${RB_PROBE_MARKER}"
+  (
+    NVM_TEST_RB_DIR="${RB_DIR}"
+    NVM_TEST_RB_MARKER="${RB_REJECT_MARKER}"
+    NVM_TEST_RB_PROBE_MARKER="${RB_PROBE_MARKER}"
+    NVM_TEST_REAL_MV="${REAL_MV}"
+    PATH="${FAIL_MV_BIN}:${PATH}"
+    export NVM_TEST_RB_DIR NVM_TEST_RB_MARKER NVM_TEST_RB_PROBE_MARKER NVM_TEST_REAL_MV PATH
+    NVM_DIR="${RB_DIR}"
+    nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+    nvm_get_latest() { nvm_echo 'v8.1.0'; }
+    nvm_download() {
+      parse_dl_args "$@"
+      case "${DL_URL}" in
+        */nvm.sh) write_fake_nvm_sh "${DL_OUT}" '8.1.0' ;;
+        */nvm-exec) printf '#!/bin/sh\n# new-exec\n' > "${DL_OUT}" ;;
+        */bash_completion) printf '# new-comp\n' > "${DL_OUT}" ;;
+      esac
+      return 0
+    }
+    try_err nvm self-upgrade
+    [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  ) || die 'partial script mv failure should fail with exit 1'
+  [ -f "${RB_REJECT_MARKER}" ] \
+    || die 'partial script mv failure test did not reach bash_completion mv rejection'
+  [ "$(cat "${RB_DIR}/nvm-exec")" = "${ORIG_RB_EXEC}" ] \
+    || die 'partial script mv failure did not roll back nvm-exec'
+  [ "$(cat "${RB_DIR}/bash_completion")" = "${ORIG_RB_COMP}" ] \
+    || die 'partial script mv failure did not preserve bash_completion'
+  [ "$(cat "${RB_DIR}/nvm.sh")" = "${ORIG_RB_SH}" ] \
+    || die 'partial script mv failure did not preserve nvm.sh'
+  [ ! -d "${RB_DIR}/.nvm-self-upgrade.lock" ] \
+    || die 'partial script mv failure left lock directory behind after rollback'
+fi
+
+# 17. End-to-end reload of REAL nvm.sh preserves active Node PATH even with default alias + .nvmrc
+REAL_DIR="${TEST_ROOT}/real-reload"
+mkdir -p "${REAL_DIR}/versions/node/v20.0.0/bin" "${REAL_DIR}/versions/node/v18.0.0/bin" "${REAL_DIR}/alias"
+printf '#!/bin/sh\necho v20.0.0\n' > "${REAL_DIR}/versions/node/v20.0.0/bin/node"
+printf '#!/bin/sh\necho v18.0.0\n' > "${REAL_DIR}/versions/node/v18.0.0/bin/node"
+chmod 0755 "${REAL_DIR}/versions/node/v20.0.0/bin/node" "${REAL_DIR}/versions/node/v18.0.0/bin/node"
+printf 'v18.0.0\n' > "${REAL_DIR}/alias/default"
+printf 'v18.0.0\n' > "${REAL_DIR}/.nvmrc"
+cp "${NVM_SH_PATH}" "${REAL_DIR}/nvm.sh"
+write_fake_nvm_exec "${REAL_DIR}/nvm-exec"
+chmod 0755 "${REAL_DIR}/nvm-exec"
+write_fake_bash_completion "${REAL_DIR}/bash_completion"
+REAL_UPGRADED_SH="${TEST_ROOT}/real-upgraded-nvm.sh"
+LOADED_VER_ESC="$(printf '%s' "$(nvm --version)" | sed 's/\./\\./g')"
+sed "s/nvm_echo '${LOADED_VER_ESC}'/nvm_echo '8.1.0'/" "${NVM_SH_PATH}" > "${REAL_UPGRADED_SH}"
+(
+  cd "${REAL_DIR}"
+  NVM_DIR="${REAL_DIR}"
+  PATH="${REAL_DIR}/versions/node/v20.0.0/bin:${PATH}"
+  export NVM_DIR PATH
+  EXPECTED_PATH="${PATH}"
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm_download() {
+    parse_dl_args "$@"
+    case "${DL_URL}" in
+      */nvm.sh) cp "${REAL_UPGRADED_SH}" "${DL_OUT}" ;;
+      */nvm-exec) write_fake_nvm_exec "${DL_OUT}" ;;
+      */bash_completion) write_fake_bash_completion "${DL_OUT}" ;;
+      *) return 1 ;;
+    esac
+    return 0
+  }
+  nvm self-upgrade >/dev/null || exit 1
+  [ "$(nvm --version)" = '8.1.0' ] || exit 2
+  [ "${PATH}" = "${EXPECTED_PATH}" ] || exit 3
+  [ "$(nvm current)" = 'v20.0.0' ] || exit 4
+) || die "real nvm.sh --no-use reload failed to preserve active Node/PATH (code $?)"
+
+# Live reload failure (passes subshell check, fails in parent reload) rolls back all 3 files
+RELOAD_RB_DIR="${TEST_ROOT}/script-reload-rb"
+init_script_dir "${RELOAD_RB_DIR}" '8.0.0' 'orig-rl-exec' 'orig-rl-comp'
+ORIG_RL_SH="$(cat "${RELOAD_RB_DIR}/nvm.sh")"
+ORIG_RL_EXEC="$(cat "${RELOAD_RB_DIR}/nvm-exec")"
+ORIG_RL_COMP="$(cat "${RELOAD_RB_DIR}/bash_completion")"
+RL_MARKER="${TEST_ROOT}/rl-first-pass"
+rm -f "${RL_MARKER}"
+(
+  NVM_TEST_RL_MARKER="${RL_MARKER}"
+  export NVM_TEST_RL_MARKER
+  NVM_DIR="${RELOAD_RB_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm_download() {
+    parse_dl_args "$@"
+    case "${DL_URL}" in
+      */nvm.sh)
+        write_fake_nvm_sh "${DL_OUT}" '8.1.0'
+        cat >> "${DL_OUT}" <<'EOF'
+if [ -f "${NVM_TEST_RL_MARKER}" ]; then
+  return 1
+fi
+: > "${NVM_TEST_RL_MARKER}"
+EOF
+      ;;
+      */nvm-exec) printf '#!/bin/sh\n# new-rl-exec\n' > "${DL_OUT}" ;;
+      */bash_completion) printf '# new-rl-comp\n' > "${DL_OUT}" ;;
+    esac
+    return 0
+  }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'Failed to reload'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'live reload failure must fail with exit 1'
+[ -f "${RL_MARKER}" ] || die 'reload rollback test did not reach second (live) reload'
+[ "$(cat "${RELOAD_RB_DIR}/nvm.sh")" = "${ORIG_RL_SH}" ] \
+  || die 'live reload failure did not roll back nvm.sh'
+[ "$(cat "${RELOAD_RB_DIR}/nvm-exec")" = "${ORIG_RL_EXEC}" ] \
+  || die 'live reload failure did not roll back nvm-exec'
+[ "$(cat "${RELOAD_RB_DIR}/bash_completion")" = "${ORIG_RL_COMP}" ] \
+  || die 'live reload failure did not roll back bash_completion'
+[ ! -e "${RELOAD_RB_DIR}/.nvm-self-upgrade.lock" ] \
+  || die 'live reload failure did not release lock after rollback'
+
+# Concurrent newer install (8.2.0 written before lock acquired while target is v8.1.0):
+# must NOT downgrade disk to v8.1.0, and reloads the newer 8.2.0 into the stale shell
+CONC_DIR="${TEST_ROOT}/script-concurrent-newer"
+mkdir -p "${CONC_DIR}"
+write_fake_nvm_sh "${CONC_DIR}/nvm.sh" '8.0.0'
+(
+  NVM_DIR="${CONC_DIR}"
+  NVM_AUTO_USE_CALLED=0
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() {
+    # Simulate another process finishing an upgrade to 8.2.0 right after discovery
+    write_fake_nvm_sh "${CONC_DIR}/nvm.sh" '8.2.0'
+    nvm_echo 'v8.1.0'
+  }
+  nvm_download() { return 99; }
+  nvm self-upgrade > "${TEST_ROOT}/conc.out" || exit 1
+  [ "$(nvm --version)" = '8.2.0' ] || exit 2
+  [ "${NVM_AUTO_USE_CALLED}" = '0' ] || exit 3
+  case "$(cat "${TEST_ROOT}/conc.out")" in
+    *'successfully upgraded'*'v8.2.0'*) ;;
+    *) exit 4 ;;
+  esac
+) || die "concurrent newer install on disk must reload 8.2.0 without downgrading (code $?)"
+[ "$(nvm_self_upgrade_disk_version "${CONC_DIR}/nvm.sh")" = '8.2.0' ] \
+  || die 'concurrent newer install on disk was overwritten!'
+[ ! -e "${CONC_DIR}/.nvm-self-upgrade.lock" ] \
+  || die 'concurrent newer install skip left lock behind'
+
+# Active lock with bak (NO rollback.failed) reports lock contention (not incomplete rollback),
+# even when disk and shell both appear already current; explicit rollback.failed reports recovery
+LOCK_ACTIVE_DIR="${TEST_ROOT}/script-active-lock"
+mkdir -p "${LOCK_ACTIVE_DIR}/.nvm-self-upgrade.lock/bak" || die 'failed to create active lock fixture'
+write_fake_nvm_sh "${LOCK_ACTIVE_DIR}/nvm.sh" '8.2.0'
+(
+  NVM_DIR="${LOCK_ACTIVE_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { nvm_echo 'v8.2.0'; }
+  nvm() {
+    case "${1-}" in
+      '--version' | '-v') nvm_echo '8.2.0'; return 0 ;;
+      'self-upgrade') shift; nvm_self_upgrade "$@" ;;
+    esac
+  }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'another upgrade appears to be in progress'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'active lock with bak (without rollback.failed) must report upgrade in progress'
+
+LOCK_RBFAIL_DIR="${TEST_ROOT}/script-rollback-failed-lock"
+mkdir -p "${LOCK_RBFAIL_DIR}/.nvm-self-upgrade.lock/bak" || die 'failed to create rollback-failed lock fixture'
+write_fake_nvm_sh "${LOCK_RBFAIL_DIR}/nvm.sh" '8.2.0'
+: > "${LOCK_RBFAIL_DIR}/.nvm-self-upgrade.lock/rollback.failed" || die 'failed to write rollback.failed marker'
+(
+  NVM_DIR="${LOCK_RBFAIL_DIR}"
+  nvm_has_executable() { mock_tools "${1-}" 'curl'; }
+  nvm_get_latest() { nvm_echo 'v8.2.0'; }
+  nvm() {
+    case "${1-}" in
+      '--version' | '-v') nvm_echo '8.2.0'; return 0 ;;
+      'self-upgrade') shift; nvm_self_upgrade "$@" ;;
+    esac
+  }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'recovery backups remain'*'Recover those files before removing'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'lock with rollback.failed must warn to recover backups before removing lock'
+
+# Failing post-checkout hook after HEAD reaches target reports hook error and rolls back HEAD
+HOOK_DIR="${TEST_ROOT}/git-post-checkout-hook"
+clone_fixture "${HOOK_DIR}" v8.0.0
+HOOK_ORIG="$(git_in "${HOOK_DIR}" rev-parse HEAD)"
+mkdir -p "${HOOK_DIR}/.git/hooks"
+cat > "${HOOK_DIR}/.git/hooks/post-checkout" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod 0755 "${HOOK_DIR}/.git/hooks/post-checkout"
+(
+  NVM_DIR="${HOOK_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git'; }
+  try_err nvm self-upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'Checked out v8.1.0'*'post-checkout hook'*'rolling back'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'failing post-checkout hook should report hook error and roll back'
+[ "$(git_in "${HOOK_DIR}" rev-parse HEAD)" = "${HOOK_ORIG}" ] \
+  || die 'failing post-checkout hook did not roll back HEAD to original release commit!'
+
+# fetch.prune/fetch.pruneTags AND remote.origin.prune/pruneTags must NOT prune local-only tags
+PRUNE_DIR="${TEST_ROOT}/git-prune-tags"
+clone_fixture "${PRUNE_DIR}" v8.0.0
+git_in "${PRUNE_DIR}" config --local fetch.prune true
+git_in "${PRUNE_DIR}" config --local fetch.pruneTags true
+git_in "${PRUNE_DIR}" config --local remote.origin.prune true
+git_in "${PRUNE_DIR}" config --local remote.origin.pruneTags true
+git_in "${PRUNE_DIR}" tag local-only-keep HEAD
+(
+  NVM_DIR="${PRUNE_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${BARE_UPSTREAM}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git'; }
+  nvm self-upgrade >/dev/null || exit 1
+  [ "$(nvm --version)" = '8.1.0' ] || exit 2
+) || die 'git upgrade with fetch.prune/fetch.pruneTags failed'
+git_in "${PRUNE_DIR}" rev-parse --verify --quiet refs/tags/local-only-keep >/dev/null \
+  || die 'git upgrade pruned local-only tag when fetch.prune/fetch.pruneTags were enabled!'
+
+# Git mode: live reload failure (passes subshell preflight, fails on live reload)
+# rolls back checkout AND restores loaded version cleanly
+GIT_RL_UP="${TEST_ROOT}/git-rl-up.git"
+GIT_RL_SEED="${TEST_ROOT}/git-rl-seed"
+GIT_RL_MARKER="${TEST_ROOT}/git-rl-first-pass"
+rm -f "${GIT_RL_MARKER}"
+git init -q --bare "${GIT_RL_UP}" || die 'failed to init bare git-rl upstream'
+mkdir -p "${GIT_RL_SEED}"
+git_in "${GIT_RL_SEED}" init -q
+git_in "${GIT_RL_SEED}" config user.email 'test@example.com'
+git_in "${GIT_RL_SEED}" config user.name 'Test'
+write_fake_nvm_sh "${GIT_RL_SEED}/nvm.sh" '8.0.0'
+git_in "${GIT_RL_SEED}" add nvm.sh
+git_in "${GIT_RL_SEED}" commit -qm 'v8.0.0'
+git_in "${GIT_RL_SEED}" tag -a v8.0.0 -m 'v8.0.0'
+write_fake_nvm_sh "${GIT_RL_SEED}/nvm.sh" '8.1.0'
+cat >> "${GIT_RL_SEED}/nvm.sh" <<'EOF'
+if [ -f "${NVM_TEST_GIT_RL_MARKER}" ]; then
+  return 1
+fi
+: > "${NVM_TEST_GIT_RL_MARKER}"
+EOF
+git_in "${GIT_RL_SEED}" add nvm.sh
+git_in "${GIT_RL_SEED}" commit -qm 'v8.1.0 live-reload fail'
+git_in "${GIT_RL_SEED}" tag -a v8.1.0 -m 'v8.1.0'
+git_in "${GIT_RL_SEED}" remote add origin "${GIT_RL_UP}"
+git_in "${GIT_RL_SEED}" push -q origin HEAD --tags
+GIT_RL_DIR="${TEST_ROOT}/git-rl-client"
+git clone -q "file://${GIT_RL_UP}" "${GIT_RL_DIR}" || die 'failed to clone git-rl client'
+git_in "${GIT_RL_DIR}" checkout -q --detach v8.0.0
+GIT_RL_ORIG="$(git_in "${GIT_RL_DIR}" rev-parse HEAD)"
+(
+  NVM_TEST_GIT_RL_MARKER="${GIT_RL_MARKER}"
+  export NVM_TEST_GIT_RL_MARKER
+  NVM_DIR="${GIT_RL_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${GIT_RL_UP}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git'; }
+  GIT_RL_ERR="${TEST_ROOT}/git-rl.err"
+  GIT_RL_RC=0
+  set +x
+  nvm self-upgrade >/dev/null 2>"${GIT_RL_ERR}" || GIT_RL_RC=$?
+  [ "${GIT_RL_RC}" -eq 1 ] || exit 1
+  case "$(cat "${GIT_RL_ERR}")" in
+    *'Failed to reload'*) ;;
+    *) exit 2 ;;
+  esac
+  [ "$(nvm --version)" = '8.0.0' ] || exit 3
+) || die "git live reload failure should exit 1, report reload error, and restore loaded version (code $?)"
+[ -f "${GIT_RL_MARKER}" ] || die 'git live reload test did not reach second (live) reload'
+[ "$(git_in "${GIT_RL_DIR}" rev-parse HEAD)" = "${GIT_RL_ORIG}" ] \
+  || die 'git live reload failure did not roll back HEAD to original release commit!'
+[ "$(nvm_self_upgrade_disk_version "${GIT_RL_DIR}/nvm.sh")" = '8.0.0' ] \
+  || die 'git live reload failure did not restore original nvm.sh on disk!'
+[ ! -e "${GIT_RL_DIR}/.git/nvm-self-upgrade.lock" ] \
+  || die 'git live reload failure left lock behind!'
+
+# Git mode: target tag missing nvm.sh must NOT abort a non-interactive POSIX shell;
+# run directly (not in command substitution), verify caller survives, HEAD rolls back, lock cleaned
+GIT_MISS_UP="${TEST_ROOT}/git-miss-up.git"
+GIT_MISS_SEED="${TEST_ROOT}/git-miss-seed"
+git init -q --bare "${GIT_MISS_UP}" || die 'failed to init bare git-miss upstream'
+mkdir -p "${GIT_MISS_SEED}"
+git_in "${GIT_MISS_SEED}" init -q
+git_in "${GIT_MISS_SEED}" config user.email 'test@example.com'
+git_in "${GIT_MISS_SEED}" config user.name 'Test'
+write_fake_nvm_sh "${GIT_MISS_SEED}/nvm.sh" '8.0.0'
+git_in "${GIT_MISS_SEED}" add nvm.sh
+git_in "${GIT_MISS_SEED}" commit -qm 'v8.0.0'
+git_in "${GIT_MISS_SEED}" tag -a v8.0.0 -m 'v8.0.0'
+git_in "${GIT_MISS_SEED}" rm -q nvm.sh
+printf 'no nvm.sh in this tag\n' > "${GIT_MISS_SEED}/README.txt"
+git_in "${GIT_MISS_SEED}" add README.txt
+git_in "${GIT_MISS_SEED}" commit -qm 'v8.1.0 missing nvm.sh'
+git_in "${GIT_MISS_SEED}" tag -a v8.1.0 -m 'v8.1.0'
+git_in "${GIT_MISS_SEED}" remote add origin "${GIT_MISS_UP}"
+git_in "${GIT_MISS_SEED}" push -q origin HEAD --tags
+GIT_MISS_DIR="${TEST_ROOT}/git-miss-client"
+git clone -q "file://${GIT_MISS_UP}" "${GIT_MISS_DIR}" || die 'failed to clone git-miss client'
+git_in "${GIT_MISS_DIR}" checkout -q --detach v8.0.0
+GIT_MISS_ORIG="$(git_in "${GIT_MISS_DIR}" rev-parse HEAD)"
+GIT_MISS_SURVIVED="${TEST_ROOT}/git-miss-survived"
+rm -f "${GIT_MISS_SURVIVED}"
+(
+  NVM_DIR="${GIT_MISS_DIR}"
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${GIT_MISS_UP}" ]; }
+  nvm_has_executable() { mock_tools "${1-}" 'git'; }
+  GIT_MISS_ERR="${TEST_ROOT}/git-miss.err"
+  GIT_MISS_RC=0
+  set +x
+  nvm self-upgrade >/dev/null 2>"${GIT_MISS_ERR}" || GIT_MISS_RC=$?
+  : > "${GIT_MISS_SURVIVED}"
+  [ "${GIT_MISS_RC}" -eq 1 ] || exit 1
+  case "$(cat "${GIT_MISS_ERR}")" in
+    *'Failed to validate'*) ;;
+    *) exit 2 ;;
+  esac
+) || die "git target tag missing nvm.sh must fail cleanly without aborting shell (code $?)"
+[ -f "${GIT_MISS_SURVIVED}" ] || die 'caller shell aborted on missing nvm.sh in target tag!'
+[ "$(git_in "${GIT_MISS_DIR}" rev-parse HEAD)" = "${GIT_MISS_ORIG}" ] \
+  || die 'git target tag missing nvm.sh did not roll back HEAD!'
+[ -f "${GIT_MISS_DIR}/nvm.sh" ] \
+  || die 'git target tag missing nvm.sh did not restore nvm.sh!'
+[ ! -e "${GIT_MISS_DIR}/.git/nvm-self-upgrade.lock" ] \
+  || die 'git target tag missing nvm.sh left lock behind!'

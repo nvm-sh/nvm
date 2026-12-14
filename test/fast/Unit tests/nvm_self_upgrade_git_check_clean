@@ -1,0 +1,92 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_PREFIX \
+  GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+  GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM \
+  GIT_TEMPLATE_DIR
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+\. ../../common.sh
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+mkdir -p "${TEST_ROOT}/empty-tpl" || die 'mkdir failed'
+GIT_TEMPLATE_DIR="${TEST_ROOT}/empty-tpl"
+GIT_CONFIG_GLOBAL='/dev/null'
+GIT_CONFIG_NOSYSTEM=1
+GIT_AUTHOR_NAME='nvm-test'
+GIT_AUTHOR_EMAIL='nvm-test@example.invalid'
+GIT_COMMITTER_NAME='nvm-test'
+GIT_COMMITTER_EMAIL='nvm-test@example.invalid'
+export GIT_TEMPLATE_DIR GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM \
+  GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+
+init_clean_detached_repo() {
+  mkdir -p "${1}" || die "mkdir ${1} failed"
+  (
+    cd "${1}" || exit 1
+    git init -q && printf 'a\n' > f && git add f && git commit -qm init || exit 1
+    git tag -a v8.0.0 -m v8.0.0 || exit 1
+    if [ "${2-detach}" = 'detach' ]; then
+      git checkout -q --detach v8.0.0 || exit 1
+    fi
+  ) || die "repo init failed for ${1}"
+}
+
+# Branch checkout rejected
+init_clean_detached_repo "${TEST_ROOT}/branch-repo" branch
+try_err nvm_self_upgrade_git_check_clean "${TEST_ROOT}/branch-repo"
+[ "${CAPTURED_EXIT_CODE}" = '1' ] || die 'branch checkout must fail'
+case "${CAPTURED_STDERR}" in
+  *'is on branch'*) ;;
+  *) die "branch checkout diagnostic mismatch: ${CAPTURED_STDERR}" ;;
+esac
+
+# Clean detached release tag passes
+init_clean_detached_repo "${TEST_ROOT}/clean-repo" detach
+nvm_self_upgrade_git_check_clean "${TEST_ROOT}/clean-repo" \
+  || die 'clean detached release tag should pass'
+
+# Dirty tracked file rejected
+init_clean_detached_repo "${TEST_ROOT}/dirty-repo" detach
+printf 'edit\n' >> "${TEST_ROOT}/dirty-repo/f" || die 'failed to modify tracked file'
+try_err nvm_self_upgrade_git_check_clean "${TEST_ROOT}/dirty-repo"
+[ "${CAPTURED_EXIT_CODE}" = '1' ] || die 'dirty worktree must fail'
+case "${CAPTURED_STDERR}" in
+  *'Local changes detected'*) ;;
+  *) die "dirty worktree diagnostic mismatch: ${CAPTURED_STDERR}" ;;
+esac
+
+# In-progress rebase rejected (independent clean detached fixture)
+init_clean_detached_repo "${TEST_ROOT}/rebase-repo" detach
+mkdir -p "${TEST_ROOT}/rebase-repo/.git/rebase-merge" || die 'mkdir rebase-merge failed'
+try_err nvm_self_upgrade_git_check_clean "${TEST_ROOT}/rebase-repo"
+[ "${CAPTURED_EXIT_CODE}" = '1' ] || die 'rebase-merge must fail'
+case "${CAPTURED_STDERR}" in
+  *'git operation is in progress'*) ;;
+  *) die "rebase-merge diagnostic mismatch: ${CAPTURED_STDERR}" ;;
+esac
+
+# Active multi-commit sequencer rejected even with clean worktree and no CHERRY_PICK_HEAD
+init_clean_detached_repo "${TEST_ROOT}/sequencer-repo" detach
+mkdir -p "${TEST_ROOT}/sequencer-repo/.git/sequencer" || die 'mkdir sequencer failed'
+try_err nvm_self_upgrade_git_check_clean "${TEST_ROOT}/sequencer-repo"
+[ "${CAPTURED_EXIT_CODE}" = '1' ] || die 'active git sequencer must fail'
+case "${CAPTURED_STDERR}" in
+  *'git operation is in progress'*) ;;
+  *) die "sequencer diagnostic mismatch: ${CAPTURED_STDERR}" ;;
+esac

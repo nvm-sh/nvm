@@ -1,0 +1,196 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+\. ../../common.sh
+
+# Rejects extra CLI arguments with exit 127
+try_err nvm_self_upgrade extra
+[ "${CAPTURED_EXIT_CODE}" = '127' ] \
+  || die "expected exit 127, got ${CAPTURED_EXIT_CODE}"
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+
+# Rejects symlinked NVM_DIR even with trailing /. before release discovery
+mkdir -p "${TEST_ROOT}/real" || die 'mkdir real failed'
+cat > "${TEST_ROOT}/real/nvm.sh" <<'EOF' || die 'write real/nvm.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.0.0'
+    ;;
+  esac
+}
+EOF
+ln -s "${TEST_ROOT}/real" "${TEST_ROOT}/link" || die 'ln link failed'
+LINK_DISC="${TEST_ROOT}/link-disc"
+rm -f "${LINK_DISC}"
+(
+  NVM_DIR="${TEST_ROOT}/link/."
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_get_latest() { : > "${LINK_DISC}"; return 1; }
+  try_err nvm_self_upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'invalid, symlinked, or does not contain nvm.sh'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'symlinked NVM_DIR with trailing /. must be rejected with symlink diagnostic'
+[ ! -e "${LINK_DISC}" ] || die 'symlinked NVM_DIR must fail before release discovery'
+
+# Reloading a newer nvm.sh that removes nvm_self_upgrade_release_lock still cleans lock
+# and never alters caller signal traps
+FUTURE_DIR="${TEST_ROOT}/future-reload"
+mkdir -p "${FUTURE_DIR}" || die 'mkdir future-reload failed'
+cat > "${FUTURE_DIR}/nvm.sh" <<'EOF' || die 'write future-reload/nvm.sh failed'
+unset -f nvm_self_upgrade_release_lock 2>/dev/null || :
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+EOF
+(
+  NVM_DIR="${FUTURE_DIR}"
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm() {
+    case "${1-}" in
+      "--version" | "-v") nvm_echo '8.0.0' ;;
+    esac
+  }
+  trap 'echo caller-hup-untouched' HUP
+  nvm_self_upgrade >/dev/null || exit 1
+  [ ! -d "${FUTURE_DIR}/.nvm-self-upgrade.lock" ] || exit 1
+  trap > "${TEST_ROOT}/future.traps"
+  case "$(cat "${TEST_ROOT}/future.traps")" in
+    *'caller-hup-untouched'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'reload success must remove lock and leave caller traps untouched'
+
+# Reload failure after new nvm.sh removes nvm_self_upgrade_release_lock emits recovery diagnostic,
+# retains lock directory for inspection, and never executes a same-named PATH binary
+FAIL_HELPER_DIR="${TEST_ROOT}/future-reload-fail"
+FAIL_PASS_MARKER="${TEST_ROOT}/future-reload-fail.pass"
+DECOY_BIN="${TEST_ROOT}/decoy-bin"
+DECOY_HIT="${TEST_ROOT}/decoy-release-lock-hit"
+mkdir -p "${FAIL_HELPER_DIR}" "${DECOY_BIN}" || die 'mkdir future-reload-fail failed'
+cat > "${DECOY_BIN}/nvm_self_upgrade_release_lock" <<EOF || die 'write decoy release_lock failed'
+#!/bin/sh
+: > "${DECOY_HIT}"
+exit 0
+EOF
+chmod 0755 "${DECOY_BIN}/nvm_self_upgrade_release_lock" || die 'chmod decoy release_lock failed'
+cat > "${FAIL_HELPER_DIR}/nvm.sh" <<EOF || die 'write future-reload-fail/nvm.sh failed'
+nvm_echo() { command printf '%s\n' "\$*"; }
+nvm() {
+  case "\${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+if [ -f "${FAIL_PASS_MARKER}" ]; then
+  unset -f nvm_self_upgrade_release_lock 2>/dev/null || :
+  return 1
+fi
+: > "${FAIL_PASS_MARKER}"
+EOF
+(
+  PATH="${DECOY_BIN}:${PATH}:"
+  export PATH
+  NVM_DIR="${FAIL_HELPER_DIR}"
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm() {
+    case "${1-}" in
+      "--version" | "-v") nvm_echo '8.0.0' ;;
+    esac
+  }
+  FAIL_RC=0
+  set +x
+  nvm_self_upgrade >/dev/null 2>"${TEST_ROOT}/fail.err" || FAIL_RC=$?
+  [ "${FAIL_RC}" = '1' ] || exit 1
+  case "$(cat "${TEST_ROOT}/fail.err")" in
+    *'Failed to roll back after reloading'*'inspect'*) ;;
+    *) exit 1 ;;
+  esac
+  [ -d "${FAIL_HELPER_DIR}/.nvm-self-upgrade.lock" ] || exit 1
+) || die 'reload failure without nvm_self_upgrade_release_lock must warn and retain lock'
+[ ! -e "${DECOY_HIT}" ] || die 'missing nvm_self_upgrade_release_lock must not execute PATH binary'
+
+# Preflight validation failure under zsh err_return (or sh -e) still releases lock and emits diagnostic
+ERR_RET_DIR="${TEST_ROOT}/err-return-preflight"
+mkdir -p "${ERR_RET_DIR}" || die 'mkdir err-return-preflight failed'
+cat > "${ERR_RET_DIR}/nvm.sh" <<'EOF' || die 'write err-return-preflight/nvm.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+return 1
+EOF
+ERR_RET_RC=0
+if [ -n "${ZSH_VERSION-}" ]; then
+  zsh -o err_return -c '
+    NVM_SH="$1"
+    UP_DIR="$2"
+    set -- --no-use
+    . "${NVM_SH}"
+    set --
+    NVM_DIR="${UP_DIR}"
+    nvm_has_executable() { [ "${1-}" = "curl" ]; }
+    nvm_get_latest() { nvm_echo "v8.1.0"; }
+    nvm() {
+      case "${1-}" in
+        "--version" | "-v") nvm_echo "8.0.0" ;;
+      esac
+    }
+    nvm_self_upgrade
+  ' _ '../../../nvm.sh' "${ERR_RET_DIR}" >"${TEST_ROOT}/er.out" 2>"${TEST_ROOT}/er.err" || ERR_RET_RC=$?
+else
+  sh -e -c '
+    NVM_SH="$1"
+    UP_DIR="$2"
+    set -- --no-use
+    . "${NVM_SH}"
+    set --
+    NVM_DIR="${UP_DIR}"
+    nvm_has_executable() { [ "${1-}" = "curl" ]; }
+    nvm_get_latest() { nvm_echo "v8.1.0"; }
+    nvm() {
+      case "${1-}" in
+        "--version" | "-v") nvm_echo "8.0.0" ;;
+      esac
+    }
+    nvm_self_upgrade
+  ' _ '../../../nvm.sh' "${ERR_RET_DIR}" >"${TEST_ROOT}/er.out" 2>"${TEST_ROOT}/er.err" || ERR_RET_RC=$?
+fi
+[ "${ERR_RET_RC}" = '1' ] \
+  || die "preflight failure under errexit/err_return expected exit 1, got '${ERR_RET_RC}'"
+[ ! -e "${ERR_RET_DIR}/.nvm-self-upgrade.lock" ] \
+  || die 'preflight failure under errexit/err_return stranded lock directory'
+case "$(cat "${TEST_ROOT}/er.err")" in
+  *'Failed to validate'*'before reload'*) ;;
+  *) die "expected preflight diagnostic under errexit/err_return, got '$(cat "${TEST_ROOT}/er.err")'" ;;
+esac

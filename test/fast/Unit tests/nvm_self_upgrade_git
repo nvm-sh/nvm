@@ -1,0 +1,129 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_PREFIX \
+  GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+  GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM \
+  GIT_TEMPLATE_DIR GIT_ALLOW_PROTOCOL GIT_PROTOCOL_FROM_USER
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+\. ../../common.sh
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+mkdir -p "${TEST_ROOT}/empty-tpl" "${TEST_ROOT}/seed" || die 'mkdir failed'
+GIT_TEMPLATE_DIR="${TEST_ROOT}/empty-tpl"
+GIT_CONFIG_GLOBAL='/dev/null'
+GIT_CONFIG_NOSYSTEM=1
+GIT_AUTHOR_NAME='nvm-test'
+GIT_AUTHOR_EMAIL='nvm-test@example.invalid'
+GIT_COMMITTER_NAME='nvm-test'
+GIT_COMMITTER_EMAIL='nvm-test@example.invalid'
+export GIT_TEMPLATE_DIR GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM \
+  GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+
+git init -q --bare "${TEST_ROOT}/up.git" || die 'bare init failed'
+(
+  cd "${TEST_ROOT}/seed" || exit 1
+  git init -q && printf 'v1\n' > f && git add f && git commit -qm v1 && git tag -a v8.0.0 -m v8.0.0 || exit 1
+  git remote add origin "${TEST_ROOT}/up.git" && git push -q origin HEAD --tags
+) || die 'seed v8.0.0 push failed'
+
+# Clone BEFORE publishing v8.1.0 so client genuinely lacks v8.1.0 locally
+git clone -q "file://${TEST_ROOT}/up.git" "${TEST_ROOT}/client" || die 'clone failed'
+(cd "${TEST_ROOT}/client" && git checkout -q --detach v8.0.0) || die 'detach failed'
+ORIG_HEAD="$(cd "${TEST_ROOT}/client" && git rev-parse HEAD)"
+
+(
+  cd "${TEST_ROOT}/seed" || exit 1
+  printf 'v2\n' > f && git add f && git commit -qm v2 && git tag -a v8.1.0 -m v8.1.0 || exit 1
+  git push -q origin HEAD --tags
+) || die 'seed v8.1.0 push failed'
+! (cd "${TEST_ROOT}/client" && git rev-parse --verify --quiet refs/tags/v8.1.0 >/dev/null 2>&1) \
+  || die 'client should not have v8.1.0 locally before fetch'
+
+# Rejects when remote URL was repointed to an untrusted local URL before fetch (stays offline)
+git init -q --bare "${TEST_ROOT}/untrusted.git" || die 'untrusted bare init failed'
+(cd "${TEST_ROOT}/client" && git remote set-url origin "file://${TEST_ROOT}/untrusted.git") || die 'set-url failed'
+try_err nvm_self_upgrade_git "${TEST_ROOT}/client" origin v8.1.0 '' "${ORIG_HEAD}"
+[ "${CAPTURED_EXIT_CODE}" = '1' ] || die 'unofficial remote URL must be rejected'
+case "${CAPTURED_STDERR}" in
+  *'no longer points to an official'*) ;;
+  *) die "expected official-URL error, got: ${CAPTURED_STDERR}" ;;
+esac
+
+# Upgrades cleanly once remote points to approved URL
+(cd "${TEST_ROOT}/client" && git remote set-url origin "file://${TEST_ROOT}/up.git") || die 'restore url failed'
+(
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${TEST_ROOT}/up.git" ]; }
+  nvm_self_upgrade_git "${TEST_ROOT}/client" origin v8.1.0 '' "${ORIG_HEAD}"
+) || die 'nvm_self_upgrade_git failed on valid upgrade'
+[ "$(cat "${TEST_ROOT}/client/f")" = 'v2' ] || die 'nvm_self_upgrade_git did not check out v8.1.0'
+
+# Signal exit (>128) during shallow fetch aborts immediately without starting a second full fetch
+SHALLOW_DIR="${TEST_ROOT}/shallow-sig"
+git clone -q --depth=1 "file://${TEST_ROOT}/up.git" "${SHALLOW_DIR}" || die 'shallow clone failed'
+(cd "${SHALLOW_DIR}" && git checkout -q --detach v8.1.0) || die 'shallow detach failed'
+SHALLOW_HEAD="$(cd "${SHALLOW_DIR}" && git rev-parse HEAD)"
+FETCH_COUNT_FILE="${TEST_ROOT}/shallow-fetch-count"
+: > "${FETCH_COUNT_FILE}" || die 'init fetch count failed'
+SHALLOW_LOCK="${SHALLOW_DIR}/.git/nvm-self-upgrade.lock"
+mkdir -m 700 "${SHALLOW_LOCK}" || die 'mkdir shallow lock failed'
+SIG_RC=0
+(
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${TEST_ROOT}/up.git" ]; }
+  nvm_self_upgrade_git_check_clean() { return 0; }
+  nvm_self_upgrade_git_cmd() {
+    case " $* " in
+      *' fetch '*)
+        printf '1\n' >> "${FETCH_COUNT_FILE}"
+        return 130
+      ;;
+      *' rev-parse '*)
+        printf '%s\n' "${SHALLOW_HEAD}"
+        return 0
+      ;;
+      *' ls-remote '*)
+        printf 'file://%s/up.git\n' "${TEST_ROOT}"
+        return 0
+      ;;
+    esac
+    return 0
+  }
+  nvm_self_upgrade_git "${SHALLOW_DIR}" origin v8.1.0 "${SHALLOW_LOCK}" "${SHALLOW_HEAD}"
+) || SIG_RC=$?
+[ "${SIG_RC}" = '130' ] || die "expected signal exit 130 from shallow fetch, got '${SIG_RC}'"
+FETCH_CALLS="$(wc -l < "${FETCH_COUNT_FILE}" | tr -d '[:space:]')"
+[ "${FETCH_CALLS}" = '1' ] \
+  || die "expected exactly 1 fetch attempt when interrupted by signal, got '${FETCH_CALLS}'"
+[ ! -e "${SHALLOW_LOCK}" ] \
+  || die 'signal abort during git fetch left lock directory behind'
+
+# A local branch named after the target's full commit OID must not hijack detached checkout
+OID_BR_DIR="${TEST_ROOT}/oid-branch-client"
+git clone -q "file://${TEST_ROOT}/up.git" "${OID_BR_DIR}" || die 'oid-branch clone failed'
+(cd "${OID_BR_DIR}" && git checkout -q --detach v8.0.0) || die 'oid-branch detach failed'
+OID_ORIG="$(cd "${OID_BR_DIR}" && git rev-parse HEAD)" || die 'oid-branch orig rev-parse failed'
+OID_TGT="$(cd "${OID_BR_DIR}" && git rev-parse 'refs/tags/v8.1.0^{commit}')" || die 'oid-branch tgt rev-parse failed'
+(cd "${OID_BR_DIR}" && git config advice.objectNameWarning false && git branch "${OID_TGT}" "${OID_ORIG}" 2>/dev/null) || die 'oid-branch create failed'
+(
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${TEST_ROOT}/up.git" ]; }
+  nvm_self_upgrade_git "${OID_BR_DIR}" origin v8.1.0 '' "${OID_ORIG}" 2>/dev/null
+) || die 'nvm_self_upgrade_git failed when a branch is named after the target OID'
+! (cd "${OID_BR_DIR}" && git symbolic-ref -q HEAD >/dev/null 2>&1) \
+  || die 'checkout attached to OID-named branch instead of detached commit!'
+[ "$(cd "${OID_BR_DIR}" && git rev-parse HEAD)" = "${OID_TGT}" ] \
+  || die 'checkout did not land on target release commit!'

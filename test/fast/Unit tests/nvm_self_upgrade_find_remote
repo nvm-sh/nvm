@@ -1,0 +1,48 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_PREFIX \
+  GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+  GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM \
+  GIT_TEMPLATE_DIR
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+mkdir -p "${TEST_ROOT}/empty-tpl" "${TEST_ROOT}/repo" || die 'mkdir failed'
+GIT_TEMPLATE_DIR="${TEST_ROOT}/empty-tpl"
+GIT_CONFIG_GLOBAL='/dev/null'
+GIT_CONFIG_NOSYSTEM=1
+export GIT_TEMPLATE_DIR GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+
+(
+  cd "${TEST_ROOT}/repo" || exit 1
+  git init -q || exit 1
+  git remote add origin 'https://github.com/some-user/nvm.git' || exit 1
+  git config --add remote.origin.url 'https://github.com/nvm-sh/nvm.git' || exit 1
+) || die 'failed to configure multi-URL fork origin'
+
+! nvm_self_upgrade_find_remote "${TEST_ROOT}/repo" >/dev/null 2>&1 \
+  || die 'multi-URL fork-first origin must not be selected'
+
+(cd "${TEST_ROOT}/repo" && git remote add nvm-origin 'https://github.com/nvm-sh/nvm.git') \
+  || die 'failed to add nvm-origin'
+
+FOUND="$(nvm_self_upgrade_find_remote "${TEST_ROOT}/repo")" \
+  || die 'expected nvm-origin to be selected'
+[ "${FOUND}" = 'nvm-origin' ] \
+  || die "expected 'nvm-origin', got '${FOUND}'"
