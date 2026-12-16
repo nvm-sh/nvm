@@ -1405,6 +1405,12 @@ nvm_ensure_version_installed() {
   NVM_EXIT_CODE="$?"
   local NVM_VERSION_DIR
   if [ "${NVM_EXIT_CODE}" != "0" ] || ! nvm_is_version_installed "${NVM_LOCAL_VERSION}"; then
+    # `current` and `none` are not installable versions
+    if { [ "${NVM_PROVIDED_VERSION}" = 'current' ] || [ "${NVM_PROVIDED_VERSION}" = 'none' ]; } \
+      && ! nvm_alias "${NVM_PROVIDED_VERSION}" >/dev/null 2>&1; then
+      nvm_err 'N/A: no current version of node is active.'
+      return 1
+    fi
     if nvm_explain_excluded_version "${NVM_PROVIDED_VERSION}"; then
       return 1
     fi
@@ -1412,6 +1418,14 @@ nvm_ensure_version_installed() {
     if NVM_RESOLVED_VERSION="$(nvm_resolve_alias "${NVM_PROVIDED_VERSION}")"; then
       nvm_err "N/A: version \"${NVM_PROVIDED_VERSION} -> ${NVM_RESOLVED_VERSION}\" is not yet installed."
     else
+      # `nvm install` only accepts versions, LTS aliases, and user aliases; anything
+      # else (`yogurt`) can never be installed, so pointing at `nvm install` for it
+      # sends the user down a dead end.
+      if ! nvm_is_version_like "${NVM_PROVIDED_VERSION}" \
+        && ! nvm_alias "${NVM_PROVIDED_VERSION}" >/dev/null 2>&1; then
+        nvm_err "N/A: version \"${NVM_PROVIDED_VERSION}\" is not a valid version."
+        return 1
+      fi
       local NVM_PREFIXED_VERSION
       NVM_PREFIXED_VERSION="$(nvm_ensure_version_prefix "${NVM_PROVIDED_VERSION}")"
       nvm_err "N/A: version \"${NVM_PREFIXED_VERSION:-$NVM_PROVIDED_VERSION}\" is not yet installed."
@@ -1748,6 +1762,22 @@ nvm_is_valid_version() {
       # every version that reaches this point is a number, and so `>= 0`
     ;;
   esac
+}
+
+# args: potential version
+# Succeeds when `nvm install` could accept the argument: a full or partial numeric
+# version (`18`, `v18.1`, `iojs-v1.0`), `node`/`iojs`/`stable`/`unstable`, or an LTS
+# alias. User aliases are resolved separately by the caller.
+nvm_is_version_like() {
+  local NVM_VERSION
+  NVM_VERSION="${1-}"
+  if nvm_is_valid_version "${NVM_VERSION}"; then
+    return 0
+  fi
+  case "${NVM_VERSION}" in
+    lts | lts/*) return 0 ;;
+  esac
+  return 1
 }
 
 nvm_normalize_version() {

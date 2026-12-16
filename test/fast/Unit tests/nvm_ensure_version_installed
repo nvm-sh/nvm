@@ -12,22 +12,37 @@ cleanup () {
 
 make_fake_node v0.1.2
 
+# `foo` cannot be installed, so it must not be offered to `nvm install`.
 OUTPUT="$(nvm_ensure_version_installed foo 2>&1)"
 EXIT_CODE=$?
-EXPECTED_OUTPUT='N/A: version "foo" is not yet installed.
-
-You need to run `nvm install foo` to install and use it.'
+EXPECTED_OUTPUT='N/A: version "foo" is not a valid version.'
 [ "_$OUTPUT" = "_$EXPECTED_OUTPUT" ] || die "expected 'nvm_ensure_version_installed foo' to give $EXPECTED_OUTPUT, got $OUTPUT"
 [ "_$EXIT_CODE" = "_1" ] || die "expected 'nvm_ensure_version_installed foo' to exit with 1, got $EXIT_CODE"
 
 # Case when .nvmrc file is opened, we should be skip showing the version
 OUTPUT="$(nvm_ensure_version_installed foo 1 2>&1)"
 EXIT_CODE=$?
-EXPECTED_OUTPUT='N/A: version "foo" is not yet installed.
-
-You need to run `nvm install` to install and use the node version specified in `.nvmrc`.'
+EXPECTED_OUTPUT='N/A: version "foo" is not a valid version.'
 [ "_$OUTPUT" = "_$EXPECTED_OUTPUT" ] || die "expected 'nvm_ensure_version_installed foo' to give $EXPECTED_OUTPUT, got $OUTPUT"
 [ "_$EXIT_CODE" = "_1" ] || die "expected 'nvm_ensure_version_installed foo' to exit with 1, got $EXIT_CODE"
+
+# A version-shaped argument that is not installed still gets the install hint.
+OUTPUT="$(nvm_ensure_version_installed 999 2>&1)"
+EXIT_CODE=$?
+EXPECTED_OUTPUT='N/A: version "v999" is not yet installed.
+
+You need to run `nvm install 999` to install and use it.'
+[ "_$OUTPUT" = "_$EXPECTED_OUTPUT" ] || die "expected 'nvm_ensure_version_installed 999' to give $EXPECTED_OUTPUT, got $OUTPUT"
+[ "_$EXIT_CODE" = "_1" ] || die "expected 'nvm_ensure_version_installed 999' to exit with 1, got $EXIT_CODE"
+
+# .nvmrc gets the generic install hint, not the version-specific one.
+OUTPUT="$(nvm_ensure_version_installed 999 1 2>&1)"
+EXIT_CODE=$?
+EXPECTED_OUTPUT='N/A: version "v999" is not yet installed.
+
+You need to run `nvm install` to install and use the node version specified in `.nvmrc`.'
+[ "_$OUTPUT" = "_$EXPECTED_OUTPUT" ] || die "expected 'nvm_ensure_version_installed 999 1' to give $EXPECTED_OUTPUT, got $OUTPUT"
+[ "_$EXIT_CODE" = "_1" ] || die "expected 'nvm_ensure_version_installed 999 1' to exit with 1, got $EXIT_CODE"
 
 OUTPUT="$(nvm_ensure_version_installed 0.1)"
 EXIT_CODE=$?
@@ -69,6 +84,17 @@ EXIT_CODE=$?
 EXPECTED_OUTPUT=''
 [ "_$OUTPUT" = "_$EXPECTED_OUTPUT" ] || die "expected 'nvm_ensure_version_installed system' with iojs installed to give $EXPECTED_OUTPUT, got $OUTPUT"
 [ "_$EXIT_CODE" = "_0" ] || die "expected 'nvm_ensure_version_installed system' with iojs installed to exit with 0, got $EXIT_CODE"
+
+# `current` and `none` are not installable versions, so they should not be offered to `nvm install`.
+nvm_ls_current() { nvm_echo 'none'; }
+for VERSION in current none; do
+  OUTPUT="$(nvm_ensure_version_installed "${VERSION}" 2>&1)"
+  EXIT_CODE=$?
+  EXPECTED_OUTPUT='N/A: no current version of node is active.'
+  [ "_$OUTPUT" = "_$EXPECTED_OUTPUT" ] || die "expected 'nvm_ensure_version_installed ${VERSION}' to give $EXPECTED_OUTPUT, got $OUTPUT"
+  [ "_$EXIT_CODE" = "_1" ] || die "expected 'nvm_ensure_version_installed ${VERSION}' to exit with 1, got $EXIT_CODE"
+done
+unset -f nvm_ls_current
 
 # An unresolved installed-version check must not overwrite a caller's VERSION.
 VERSION='caller-value'
