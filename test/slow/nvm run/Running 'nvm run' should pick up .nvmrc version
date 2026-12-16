@@ -18,8 +18,6 @@ echo "foo" > .nvmrc
 OUTPUT="$(nvm run --version 2>&1)"
 EXIT_CODE=$?
 EXPECTED_OUTPUT="Found '$PWD/.nvmrc' with version <foo>
-N/A: version \"foo\" is not yet installed.
-
-You need to run \`nvm install\` to install and use the node version specified in \`.nvmrc\`."
+N/A: version \"foo\" is not a valid version."
 [ "_$OUTPUT" = "_$EXPECTED_OUTPUT" ] || die "expected 'nvm use' with nvmrc to give $EXPECTED_OUTPUT, got $OUTPUT"
 [ "_$EXIT_CODE" = "_1" ] || die "expected 'nvm use' with nvmrc to exit with 1, got $EXIT_CODE"
