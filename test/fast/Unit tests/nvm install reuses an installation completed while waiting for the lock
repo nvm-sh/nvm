@@ -1,6 +1,7 @@
 #!/bin/sh
 
 TEST_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR="${TEST_DIR}/cache"
 cleanup() { command rm -rf "${TEST_DIR}"; }
 trap cleanup 0
 

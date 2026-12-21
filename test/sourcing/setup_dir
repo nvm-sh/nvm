@@ -1,5 +1,11 @@
 #!/bin/sh
 
+NVM_CACHE_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR
+# `nvm unload` unsets the variable, so expand it now
+# shellcheck disable=SC2064
+trap "command rm -rf '${NVM_CACHE_DIR}'" 0
+
 mkdir -p ../../alias
 rm -rf ../../alias/default
 rm -f ../../.nvmrc

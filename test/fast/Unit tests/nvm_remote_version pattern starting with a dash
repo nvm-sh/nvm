@@ -1,5 +1,9 @@
 #!/bin/sh
 
+NVM_CACHE_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR
+trap 'command rm -rf "${NVM_CACHE_DIR-}"' 0
+
 WORK="$PWD/remote_version-dash-pattern-work.$$"
 export NVM_DIR="$WORK/.nvm"
 SECRET='npm_0123456789abcdef'

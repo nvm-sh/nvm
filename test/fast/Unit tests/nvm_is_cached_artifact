@@ -22,8 +22,9 @@ check() {
 }
 
 NVM_DIR="${WORK}/nvm"
+export NVM_CACHE_DIR="${NVM_DIR}/.cache"
 CACHE="$(nvm_cache_dir)"
-[ "${CACHE}" = "${NVM_DIR}/.cache" ] || die "expected cache dir '${NVM_DIR}/.cache', got '${CACHE}'"
+[ "${CACHE}" = "${NVM_CACHE_DIR}" ] || die "expected cache dir '${NVM_CACHE_DIR}', got '${CACHE}'"
 
 command mkdir -p "${CACHE}/bin/node-v8.0.0-linux-x64" "${CACHE}/src/node-v8.0.0/files" "${WORK}/project" "${WORK}/nvm/.cache-other" "${WORK}/outside"
 echo tarball > "${CACHE}/bin/node-v8.0.0-linux-x64/node-v8.0.0-linux-x64.tar.xz"
@@ -73,8 +74,9 @@ RESULT=$?
 RESULT=$?
 [ "${RESULT}" = 0 ] || die "nvm_is_cached_artifact 'top-level.tar.gz' from inside the cache dir: expected rejection, got subshell exit code ${RESULT}"
 
-# glob characters in NVM_DIR are matched literally, not as a pattern
+# glob characters in the cache dir are matched literally, not as a pattern
 NVM_DIR="${WORK}/n*"
+NVM_CACHE_DIR="${NVM_DIR}/.cache"
 command mkdir -p "$(nvm_cache_dir)"
 echo tarball > "$(nvm_cache_dir)/glob.tar.xz"
 echo not-a-cached-tarball > "${WORK}/nvm/.cache/glob.tar.xz"

@@ -1,5 +1,9 @@
 #!/bin/sh
 
+NVM_CACHE_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR
+trap 'command rm -rf "${NVM_CACHE_DIR-}"' 0
+
 die () { echo "$@" ; exit 1; }
 
 \. ../../nvm.sh
@@ -9,7 +13,6 @@ NVM_PREFIXED_TEST_VERSION="iojs-$NVM_TEST_VERSION"
 
 # Remove the stuff we're clobbering.
 [ -e "${NVM_DIR}/versions/io.js/${NVM_TEST_VERSION}" ] && rm -R "${NVM_DIR}/versions/io.js/${NVM_TEST_VERSION}"
-[ -e "${NVM_DIR}/.cache/bin/${NVM_TEST_VERSION}-linux-x64/" ] && rm -R "${NVM_DIR}/.cache/bin/${NVM_TEST_VERSION}-linux-x64/"
 
 # Install from binary
 OUTPUT_HEAD="$(2>&1 nvm install --no-progress $NVM_PREFIXED_TEST_VERSION | tac | tail -n 1)" || die "install $NVM_PREFIXED_TEST_VERSION failed"

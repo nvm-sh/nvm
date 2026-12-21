@@ -39,6 +39,7 @@ list:
 # Set of test-<shell> targets; each runs the specified test suites for a single shell.
 # Note that preexisting NVM_* variables are unset to avoid interfering with tests, except when running the Travis tests (where NVM_DIR must be passed in and the env. is assumed to be pristine).
 # NVM_DIR then defaults to this checkout when it is not set, since not every shell can locate a sourced nvm.sh.
+# NVM_CACHE_DIR is a temporary directory, so that no test can touch a real cache; tests that use the cache also set their own.
 .PHONY: $(SHELL_TARGETS)
 $(SHELL_TARGETS):
 	@shell='$@'; shell=$${shell##*-}; \
@@ -46,6 +47,7 @@ $(SHELL_TARGETS):
 	printf '\n\033[0;34m%s\033[0m\n' "Running tests in $$shell"; \
 	[ -z "$$TRAVIS_BUILD_DIR" ] && [ -z "$$GITHUB_ACTIONS" ] && for v in $$(set | awk -F'=' '$$1 ~ "^NVM_" { print $$1 }'); do unset $$v; done && unset v; \
 	[ -n "$${NVM_DIR-}" ] || export NVM_DIR="$$PWD"; \
+	NVM_CACHE_DIR="$$(mktemp -d)" || exit; export NVM_CACHE_DIR; trap 'rm -rf "$$NVM_CACHE_DIR"' 0; \
 	for suite in $(TEST_SUITE); do \
 		echo "Running test suite: $$suite"; \
 		$(URCHIN) -f -s $$shell test/$$suite || exit; \

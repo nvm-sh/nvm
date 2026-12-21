@@ -21,6 +21,7 @@ NVM_DIR=''
 trap 'cleanup' 0
 NVM_DIR="$(mktemp -d)" || die 'unable to create temp NVM_DIR'
 [ -n "${NVM_DIR}" ] || die 'unable to create temp NVM_DIR'
+export NVM_CACHE_DIR="${NVM_DIR}/cache"
 version='v20.0.0'
 
 # Stay offline: installing creates a fake node.

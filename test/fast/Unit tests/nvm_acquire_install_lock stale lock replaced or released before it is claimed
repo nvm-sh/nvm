@@ -1,6 +1,7 @@
 #!/bin/sh
 
 WORK="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR="${WORK}/cache"
 trap 'command rm -rf "${WORK}"' 0
 
 die() { echo "$@" >&2; exit 1; }
@@ -15,7 +16,7 @@ set --
 
 VERSION='v20.0.0'
 LOCK="$(nvm_cache_dir)/locks/$(nvm_install_lock_name "${VERSION}")"
-command mkdir -p "${WORK}/bin" || die 'could not create the mock dir'
+command mkdir -p "${NVM_DIR}" "${WORK}/bin" || die 'could not create the mock dir'
 
 stale_lock() {
   command mkdir -p "${LOCK}" || die 'could not create lock fixture'

@@ -10,6 +10,7 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 NVM_DIR="$(mktemp -d)"
+export NVM_CACHE_DIR="${NVM_DIR}/cache"
 export NVM_DIR
 # Under bash 3.2's set -e, a fatal error runs this trap with $? = 0.
 trap 'rm -rf "${NVM_DIR}"; [ -n "${finished-}" ]' EXIT

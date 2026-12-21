@@ -1,5 +1,9 @@
 #!/bin/sh
 
+NVM_CACHE_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR
+trap 'command rm -rf "${NVM_CACHE_DIR-}"' 0
+
 cleanup () {
   unset -f make gmake nvm_download nvm_get_os nvm_get_arch nvm_extract_tarball nvm_version_path nvm_get_make_jobs
   rm -rf "${FAKE_TMPDIR-}"

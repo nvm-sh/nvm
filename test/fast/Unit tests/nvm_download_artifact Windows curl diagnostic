@@ -7,6 +7,7 @@ NVM_ENV=testing \. ../../../nvm.sh
 die () { echo "$@" ; exit 1; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nvm-windows-curl.XXXXXX")" || exit 1
+export NVM_CACHE_DIR="${WORK}/cache"
 trap 'command rm -rf "${WORK}"' EXIT
 NVM_DIR="${WORK}/nvm"
 NVM_OFFLINE=0

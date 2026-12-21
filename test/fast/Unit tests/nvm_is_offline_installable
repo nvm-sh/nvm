@@ -6,6 +6,7 @@ die() { echo "$@" >&2; exit 1; }
 trap 'cleanup' 0
 
 TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+export NVM_CACHE_DIR="${TEST_DIR}/cache"
 NVM_DIR="${TEST_DIR}"
 export NVM_DIR
 

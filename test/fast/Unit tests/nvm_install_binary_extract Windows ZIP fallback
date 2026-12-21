@@ -12,6 +12,7 @@ set --
 \. ../../common.sh
 
 TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+export NVM_CACHE_DIR="${TEST_DIR}/cache"
 NVM_DIR="${TEST_DIR}/nvm"
 SYSTEMROOT='C:\Windows'
 ARCHIVE="${TEST_DIR}/archive path.zip"

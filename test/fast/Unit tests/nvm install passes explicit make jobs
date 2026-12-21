@@ -4,6 +4,7 @@
 # compiling Node.js. The installation suites still cover a real source build.
 
 WORK="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR="${WORK}/cache"
 trap 'command rm -rf "${WORK}"' 0
 
 die () { echo "$@" >&2; exit 1; }
@@ -63,6 +64,7 @@ run () (
   EXPECTED="$1"
   shift
   NVM_DIR="${WORK}/nvm-${EXPECTED}"
+  NVM_CACHE_DIR="${NVM_DIR}/cache"
   export NVM_DIR
 
   # Use the same Node.js version as the real source-build tests.

@@ -1,5 +1,9 @@
 #!/bin/sh
 
+NVM_CACHE_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR
+trap 'command rm -rf "${NVM_CACHE_DIR-}"' 0
+
 # State touched by the regression section below; cleanup restores it even on failure.
 DEFAULT_PACKAGES_FILE="${NVM_DIR}/default-packages"
 DEFAULT_PACKAGES_BACKUP=""

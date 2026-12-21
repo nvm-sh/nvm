@@ -10,6 +10,7 @@ trap 'cleanup' 0
 unset NVM_MIN NVM_ONLY NVM_ONLY_SELECTED NVM_NO_SOURCE_FALLBACK NVM_INSTALL_THIRD_PARTY_HOOK
 unset NVM_SYMLINK_CURRENT PREFIX NPM_CONFIG_PREFIX npm_config_prefix npm_CONFIG_PREFIX
 TEST_ROOT="$(mktemp -d)" || die 'could not create temporary test directory'
+export NVM_CACHE_DIR="${TEST_ROOT}/cache"
 NVM_DIR="${TEST_ROOT}/nvm"
 export NVM_DIR
 mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
@@ -75,6 +76,7 @@ check_install() (
   TEST_CASE_NAME="${TEST_FLAVOR}-${TEST_INITIAL_STATE}-${TEST_COLLISION}-${TEST_MODE}-${TEST_OUTCOME}"
   TEST_CASE_DIR="${TEST_ROOT}/${TEST_CASE_NAME}"
   NVM_DIR="${TEST_CASE_DIR}/nvm"
+  NVM_CACHE_DIR="${TEST_CASE_DIR}/cache"
   HOME="${TEST_CASE_DIR}/home"
   export NVM_DIR HOME
   mkdir -p "${NVM_DIR}" "${HOME}" "${TEST_CASE_DIR}/project" || die 'could not create case directories'

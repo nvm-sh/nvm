@@ -1,5 +1,9 @@
 #!/bin/sh
 
+NVM_CACHE_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR
+trap 'command rm -rf "${NVM_CACHE_DIR-}"' 0
+
 \. ../../../nvm.sh
 nvm uninstall v0.10.28
 nvm uninstall v0.10.29

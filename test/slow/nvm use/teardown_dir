@@ -1,5 +1,9 @@
 #!/bin/sh
 
+NVM_CACHE_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR
+trap 'command rm -rf "${NVM_CACHE_DIR-}"' 0
+
 \. ../../../nvm.sh
 
 for VERSION in "0.8.7" "0.9.1" "0.10.1" "0.11.1"; do

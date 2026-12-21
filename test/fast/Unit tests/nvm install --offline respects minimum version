@@ -10,6 +10,7 @@ trap 'cleanup' 0
 unset NVM_MIN NVM_ONLY NVM_ONLY_SELECTED NVM_NO_SOURCE_FALLBACK NVM_INSTALL_THIRD_PARTY_HOOK
 unset npm_config_prefix NPM_CONFIG_PREFIX PREFIX
 TEST_NVM_DIR="$(mktemp -d)" || die 'could not create temporary NVM_DIR'
+export NVM_CACHE_DIR="${TEST_NVM_DIR}/cache"
 NVM_DIR="${TEST_NVM_DIR}"
 export NVM_DIR
 
@@ -114,6 +115,7 @@ assert_install v24.0.0 -s -j 1 --min=24 stable
 # Keep historical 0.x stable/unstable classification and io.js flavor isolation.
 (
   NVM_DIR="${TEST_NVM_DIR}/legacy"
+  NVM_CACHE_DIR="${NVM_DIR}/cache"
   mkdir -p "${NVM_DIR}" || exit 1
   make_fake_node v0.10.0 && make_fake_node v0.11.0 || exit 1
   cache_archive source v0.12.1 && cache_archive source v0.13.1 || exit 1

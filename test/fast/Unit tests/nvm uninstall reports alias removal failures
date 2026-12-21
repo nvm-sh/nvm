@@ -15,6 +15,7 @@ die () { echo "$@" ; exit 1; }
 
 TMP_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
 [ -n "${TMP_DIR}" ] || die 'empty temporary directory'
+export NVM_CACHE_DIR="${TMP_DIR}/cache"
 trap 'STATUS=$?; cleanup || [ "${STATUS}" -ne 0 ] || STATUS=1; exit "${STATUS}"' 0
 NVM_DIR="${TMP_DIR}/nvm"
 export NVM_DIR

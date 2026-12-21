@@ -1,5 +1,9 @@
 #!/bin/sh
 
+NVM_CACHE_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR
+trap 'command rm -rf "${NVM_CACHE_DIR-}"' 0
+
 cleanup() {
   unset -f nvm nvm_ls nvm_ls_current make_installed calls assert_no_stderr
   case "${TEST_DIR-}" in /*) rm -rf "${TEST_DIR}" ;; esac
