@@ -1,0 +1,93 @@
+#!/bin/sh
+
+cleanup() {
+  [ -z "${TEST_DIR-}" ] || command rm -rf "${TEST_DIR}"
+}
+trap cleanup 0
+
+die () { echo "$@" >&2; exit 1; }
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create temp dir'
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}" || die 'unable to create NVM_DIR'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+fill_cache() {
+  mkdir -p "$1/bin/node-v20.0.0-linux-x64/files" "$1/bin/iojs-v3.3.1-linux-x64" \
+    "$1/src/node-v20.0.0/files" "$1/src/iojs-v3.3.1" \
+    "$1/locks/v20.0.0" "$1/locks/iojs-v3.3.1" \
+    && touch "$1/bin/node-v20.0.0-linux-x64/node-v20.0.0-linux-x64.tar.xz"
+}
+
+assert_cleared() {
+  for ENTRY in bin/node-v20.0.0-linux-x64 bin/iojs-v3.3.1-linux-x64 src/node-v20.0.0 src/iojs-v3.3.1 locks/v20.0.0 locks/iojs-v3.3.1; do
+    [ ! -e "$2/${ENTRY}" ] || die "$1: ${ENTRY} was not removed"
+  done
+  [ -d "$2" ] || die "$1: the cache dir does not exist"
+}
+
+clear_cache() {
+  try nvm cache clear
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || die "$1: nvm cache clear exited ${CAPTURED_EXIT_CODE}"
+  [ "${CAPTURED_STDOUT}" = 'nvm cache cleared.' ] || die "$1: got >${CAPTURED_STDOUT}<"
+}
+
+# the default cache dir belongs to nvm, so it is emptied
+unset NVM_CACHE_DIR
+fill_cache "${NVM_DIR}/.cache" || die 'could not fill the default cache'
+touch "${NVM_DIR}/.cache/other" || die 'could not create another file in the default cache'
+clear_cache 'default'
+assert_cleared 'default' "${NVM_DIR}/.cache"
+[ ! -e "${NVM_DIR}/.cache/other" ] || die 'default: the cache was not emptied'
+
+# a custom one may hold files that are not nvm's
+fill_cache "${NVM_DIR}/.cache" || die 'could not refill the default cache'
+NVM_CACHE_DIR="${TEST_DIR}/my cache"
+fill_cache "${NVM_CACHE_DIR}" || die 'could not fill the custom cache'
+mkdir -p "${NVM_CACHE_DIR}/pip" "${NVM_CACHE_DIR}/src/project" \
+  "${NVM_CACHE_DIR}/src/node-v8-profiler" "${NVM_CACHE_DIR}/src/node-validator" "${NVM_CACHE_DIR}/locks/vendor" || die 'could not create other directories'
+touch "${NVM_CACHE_DIR}/bin/tool" "${NVM_CACHE_DIR}/.hidden" || die 'could not create other files'
+clear_cache 'custom'
+assert_cleared 'custom' "${NVM_CACHE_DIR}"
+for ENTRY in pip src/project src/node-v8-profiler src/node-validator locks/vendor bin/tool .hidden; do
+  [ -e "${NVM_CACHE_DIR}/${ENTRY}" ] || die "custom: ${ENTRY} is not nvm's, but was removed"
+done
+[ -d "${NVM_DIR}/.cache/src/node-v20.0.0" ] || die 'custom: the default cache was cleared too'
+
+# clearing does not depend on the shell's globbing
+fill_cache "${NVM_CACHE_DIR}" || die 'could not refill the custom cache'
+set -f
+clear_cache 'noglob'
+set +f
+assert_cleared 'noglob' "${NVM_CACHE_DIR}"
+
+# with nothing to remove, the directory is still created
+NVM_CACHE_DIR="${TEST_DIR}/missing"
+clear_cache 'missing'
+assert_cleared 'missing' "${NVM_CACHE_DIR}"
+
+# a symlink to the cache stays a symlink
+mkdir "${TEST_DIR}/target" || die 'could not create the symlink target'
+ln -s "${TEST_DIR}/target" "${TEST_DIR}/link" || die 'could not create the symlink'
+NVM_CACHE_DIR="${TEST_DIR}/link"
+fill_cache "${TEST_DIR}/target" || die 'could not fill the symlinked cache'
+clear_cache 'symlink'
+assert_cleared 'symlink' "${TEST_DIR}/target"
+[ -L "${TEST_DIR}/link" ] || die 'symlink: the link was replaced'
+
+# a path that can not be a directory is a failure
+touch "${TEST_DIR}/file" || die 'could not create a file'
+NVM_CACHE_DIR="${TEST_DIR}/file"
+try_err nvm cache clear
+[ "${CAPTURED_EXIT_CODE}" = 1 ] || die "file: expected exit code 1, got ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDERR}" in
+  *"Unable to clear nvm cache: ${NVM_CACHE_DIR}"*) ;;
+  *) die "file: got >${CAPTURED_STDERR}<" ;;
+esac
+[ -f "${TEST_DIR}/file" ] || die 'file: the file was removed'

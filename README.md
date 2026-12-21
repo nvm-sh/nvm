@@ -552,7 +552,7 @@ nvm install --offline 22.11.0
 
 This resolves versions using only locally installed versions and cached downloads. It will not attempt to download anything. This is useful in air-gapped environments, on planes, or when you want to avoid network latency.
 
-A download is only added to the cache (`$NVM_DIR/.cache`) once its checksum has been verified. `--offline` does not verify cached archives again, so anything placed in the cache by other means is trusted as-is.
+A download is only added to the cache (`$NVM_DIR/.cache`, or [`$NVM_CACHE_DIR`](#environment-variables) if set) once its checksum has been verified. `--offline` does not verify cached archives again, so anything placed in the cache by other means is trusted as-is.
 
 You can combine `--offline` with `--lts` to install the latest cached LTS version (as long as LTS aliases have been populated by a prior `nvm ls-remote --lts`):
 
@@ -1003,13 +1003,24 @@ Additionally, nvm modifies `PATH` when changing versions, along with `MANPATH` w
 
 `NVM_ONLY` can be set to a comma-separated list of the [version categories](#version-categories) that commands select from by default.
 
+`NVM_CACHE_DIR` can be set to the absolute path of a directory to use for nvm's cache of downloads and source builds, instead of `$NVM_DIR/.cache`; for example, in your shell profile:
+
+```sh
+export NVM_CACHE_DIR="$HOME/.cache/nvm"
+```
+
+  - Changing it does not move an existing cache; `nvm cache dir` prints the location in use.
+  - `nvm cache clear` only removes entries named like the ones nvm creates (for example, `src/node-v22.11.0`), and leaves anything else there alone; a directory used only by nvm is best.
+  - Install locks are kept in the cache, so shells that share an `NVM_DIR` should use the same `NVM_CACHE_DIR`.
+  - Only use a directory that untrusted users cannot write to, since `nvm install --offline` installs cached archives without verifying them.
+
 The following environment variables can be set to configure `nvm install`:
 
 - `NVM_NO_SOURCE_FALLBACK` - when `1`, a failed binary download aborts instead of silently falling back to a (much slower) from-source compile; the persistent equivalent of the `-b` flag, and mutually exclusive with `-s`.
 - `NVM_INSTALL_LOCK_TIMEOUT` - seconds to wait for a concurrent install of the same version to finish before giving up (default `600`). On timeout, nvm prints the lock path so a lock left behind by a killed install can be removed.
 - `NVM_INSTALL_LOCK_STALE` - minutes after which an install lock is assumed abandoned and stolen automatically; `0` (the default) never steals.
 
-`nvm install <version>` takes a per-version advisory lock (a directory under `$NVM_DIR/.cache/locks`), so two shells installing the same version at once cannot corrupt its version directory; installs of *different* versions never block each other.
+`nvm install <version>` takes a per-version advisory lock (a directory under `locks` in the [cache directory](#environment-variables)), so two shells installing the same version at once cannot corrupt its version directory; installs of *different* versions never block each other.
 
 
 ## Bash Completion
@@ -1126,6 +1137,8 @@ $ nvm_dir="${NVM_DIR:-$HOME/.nvm}"
 $ nvm unload
 $ rm -rf "$nvm_dir"
 ```
+
+If you set `NVM_CACHE_DIR`, run `nvm cache clear` before `nvm unload`, since that cache is outside the installation directory.
 
 Edit `~/.bashrc` (or other shell resource config) and remove the lines below:
 

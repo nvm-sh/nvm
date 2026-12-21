@@ -87,7 +87,7 @@ Simple wrapper script that:
 
 #### `nvm cache clear|dir`
 - Cache management for downloaded binaries and source code
-- Clears or shows cache directory path
+- Clears or shows cache directory path (`$NVM_CACHE_DIR`, or `$NVM_DIR/.cache` by default)
 
 #### `nvm debug`
 - Diagnostic information for troubleshooting
@@ -415,7 +415,7 @@ shellcheck -s ksh nvm.sh     # Ksh compatibility
 - Use `nvm debug` command for environment information
 - Enable verbose output with `set -x` during development
 - Test with `NVM_DEBUG=1` environment variable
-- Check `$NVM_DIR/.cache` for cached data issues
+- Check the directory printed by `nvm cache dir` for cached data issues
 
 ## Common Gotchas
 

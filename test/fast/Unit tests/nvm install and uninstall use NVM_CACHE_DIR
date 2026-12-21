@@ -1,0 +1,44 @@
+#!/bin/sh
+
+cleanup() {
+  [ -z "${TEST_DIR-}" ] || command rm -rf "${TEST_DIR}"
+}
+trap cleanup 0
+
+die () { echo "$@" >&2; exit 1; }
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create temp dir'
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}/alias" || die 'unable to create NVM_DIR'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_MIN NVM_NO_SOURCE_FALLBACK NVM_INSTALL_THIRD_PARTY_HOOK
+unset npm_config_prefix NPM_CONFIG_PREFIX PREFIX
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+
+# a version whose archives are `.tar.gz`
+nvm_supports_xz() { return 1; }
+
+NVM_CACHE_DIR="${TEST_DIR}/my cache"
+VERSION='v20.0.0'
+SLUG="$(nvm_get_download_slug node binary "${VERSION}")" || die 'could not resolve the slug'
+ARCHIVE_DIR="${NVM_CACHE_DIR}/bin/${SLUG}"
+mkdir -p "${ARCHIVE_DIR}" "${TEST_DIR}/${SLUG}/bin" || die 'could not create directories'
+printf '#!/bin/sh\necho %s\n' "${VERSION}" > "${TEST_DIR}/${SLUG}/bin/node" || die 'could not create a fake node'
+printf '#!/bin/sh\necho 9.0.0\n' > "${TEST_DIR}/${SLUG}/bin/npm" || die 'could not create a fake npm'
+chmod a+x "${TEST_DIR}/${SLUG}/bin/node" "${TEST_DIR}/${SLUG}/bin/npm" || die 'could not make the fakes executable'
+tar -czf "${ARCHIVE_DIR}/${SLUG}.tar.gz" -C "${TEST_DIR}" "${SLUG}" || die 'could not create the archive'
+
+nvm install --offline "${VERSION}" || die "could not install ${VERSION} from NVM_CACHE_DIR"
+[ -x "$(nvm_version_path "${VERSION}")/bin/node" ] || die 'node was not installed'
+[ ! -e "${NVM_DIR}/.cache" ] || die 'the default cache dir was used by the install'
+
+nvm deactivate >/dev/null 2>&1
+mkdir -p "${ARCHIVE_DIR}/files" || die 'could not create extracted files'
+nvm uninstall "${VERSION}" || die "could not uninstall ${VERSION}"
+[ ! -e "${ARCHIVE_DIR}/files" ] || die 'extracted files were not removed from NVM_CACHE_DIR'
+[ -f "${ARCHIVE_DIR}/${SLUG}.tar.gz" ] || die 'the cached archive was removed'
+[ ! -e "${NVM_DIR}/.cache" ] || die 'the default cache dir was used by the uninstall'

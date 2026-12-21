@@ -1,0 +1,66 @@
+#!/bin/sh
+
+cleanup() {
+  [ -z "${TEST_DIR-}" ] || command rm -rf "${TEST_DIR}"
+}
+trap cleanup 0
+
+die () { echo "$@" >&2; exit 1; }
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create temp dir'
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}" || die 'unable to create NVM_DIR'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+assert_cache_dir() {
+  try nvm_cache_dir
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || die "$1: nvm_cache_dir exited ${CAPTURED_EXIT_CODE}"
+  [ "_${CAPTURED_STDOUT}" = "_$2" ] || die "$1: nvm_cache_dir: got >${CAPTURED_STDOUT}<, expected >$2<"
+
+  try nvm cache dir
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || die "$1: nvm cache dir exited ${CAPTURED_EXIT_CODE}"
+  [ "_${CAPTURED_STDOUT}" = "_$2" ] || die "$1: nvm cache dir: got >${CAPTURED_STDOUT}<, expected >$2<"
+}
+
+unset NVM_CACHE_DIR
+assert_cache_dir 'unset' "${NVM_DIR}/.cache"
+
+NVM_CACHE_DIR=''
+assert_cache_dir 'empty' "${NVM_DIR}/.cache"
+
+NVM_CACHE_DIR="${TEST_DIR}/elsewhere"
+assert_cache_dir 'set' "${TEST_DIR}/elsewhere"
+[ ! -e "${NVM_CACHE_DIR}" ] || die 'nvm_cache_dir must not create the cache dir'
+
+NVM_CACHE_DIR="${TEST_DIR}/a b/-n \\c %s * \$HOME"
+assert_cache_dir 'special characters' "${TEST_DIR}/a b/-n \\c %s * \$HOME"
+
+# the env var must still be visible to functions called by the ones that look in the cache
+NVM_CACHE_DIR="${TEST_DIR}/else where"
+SUFFIX="$(nvm_get_os)-$(nvm_get_arch)"
+mkdir -p "${NVM_CACHE_DIR}/bin/node-v20.1.1-${SUFFIX}" "${NVM_CACHE_DIR}/src/node-v20.1.2" \
+  "${NVM_DIR}/.cache/src/node-v20.1.3" || die 'could not create cache entries'
+try nvm_ls_cached '20'
+[ "${CAPTURED_STDOUT}" = 'v20.1.1
+v20.1.2' ] || die "nvm_ls_cached: got >${CAPTURED_STDOUT}<"
+
+try_err nvm debug
+case "${CAPTURED_STDERR}" in
+  *"\$NVM_CACHE_DIR: '$(nvm_sanitize_path "${NVM_CACHE_DIR}")'"*) ;;
+  *) die "nvm debug did not print NVM_CACHE_DIR: ${CAPTURED_STDERR}" ;;
+esac
+
+# the install lock lives in the cache
+nvm_acquire_install_lock v20.1.1 || die 'could not acquire the install lock'
+[ -d "${NVM_CACHE_DIR}/locks/v20.1.1" ] || die 'the install lock is not in NVM_CACHE_DIR'
+nvm_release_install_lock
+[ ! -e "${NVM_CACHE_DIR}/locks/v20.1.1" ] || die 'the install lock was not released'
+
+nvm unload
+[ -z "${NVM_CACHE_DIR-}" ] || die "nvm unload did not unset NVM_CACHE_DIR: ${NVM_CACHE_DIR}"

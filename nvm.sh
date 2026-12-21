@@ -5335,7 +5335,7 @@ nvm_check_file_permissions() {
 }
 
 nvm_cache_dir() {
-  nvm_echo "${NVM_DIR}/.cache"
+  nvm_echo "${NVM_CACHE_DIR:-${NVM_DIR}/.cache}"
 }
 
 # Turn a version into a filesystem-safe lock name. Versions that reach here are
@@ -5445,8 +5445,9 @@ nvm_release_install_lock() {
 nvm_ls_cached() {
   local PATTERN
   PATTERN="${1-}"
-  local NVM_CACHE_DIR
-  NVM_CACHE_DIR="$(nvm_cache_dir)"
+  # not named `NVM_CACHE_DIR`, since a local would hide that env var from `nvm_cache_dir`
+  local NVM_CACHE_DIR_PATH
+  NVM_CACHE_DIR_PATH="$(nvm_cache_dir)"
   local NVM_OS
   NVM_OS="$(nvm_get_os)"
   local NVM_ARCH
@@ -5469,15 +5470,15 @@ nvm_ls_cached() {
     v[0-9]*.[0-9]*.[0-9]*) NVM_CACHED_RELEASE="${NVM_CACHED_PATTERN}" ;;
   esac
   {
-    if [ -d "${NVM_CACHE_DIR}/bin" ]; then
+    if [ -d "${NVM_CACHE_DIR_PATH}/bin" ]; then
       # shellcheck disable=SC2010
-      command ls -1 "${NVM_CACHE_DIR}/bin" \
+      command ls -1 "${NVM_CACHE_DIR_PATH}/bin" \
         | nvm_grep "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}-${SUFFIX}\$" \
         | command sed "s/-${SUFFIX}\$//"
     fi
-    if [ -d "${NVM_CACHE_DIR}/src" ]; then
+    if [ -d "${NVM_CACHE_DIR_PATH}/src" ]; then
       # shellcheck disable=SC2010
-      command ls -1 "${NVM_CACHE_DIR}/src" \
+      command ls -1 "${NVM_CACHE_DIR_PATH}/src" \
         | nvm_grep "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}\$"
     fi
   } \
@@ -5760,8 +5761,8 @@ nvm() {
         nvm_echo '  nvm which [current | <version>]             Display path to installed node version. Uses .nvmrc if version is omitted; otherwise errors.'
         nvm_echo '    --silent                                  Silences stdout/stderr output when a version is omitted'
         nvm_echo '    --only=<categories>                       Only select from these version categories (see above)'
-        nvm_echo '  nvm cache dir                               Display path to the cache directory for nvm'
-        nvm_echo '  nvm cache clear                             Empty cache directory for nvm'
+        nvm_echo '  nvm cache dir                               Display path to the cache directory for nvm. Defaults to `$NVM_DIR/.cache`; set `$NVM_CACHE_DIR` to change it'
+        nvm_echo '  nvm cache clear                             Empty cache directory for nvm. If `$NVM_CACHE_DIR` is set, only removes what nvm put there'
         nvm_echo '  nvm set-colors [<color codes>]              Set five text colors using format "yMeBg". Available when supported.'
         nvm_print_color_legend
         nvm_echo 'Example:'
@@ -5810,7 +5811,18 @@ nvm() {
         clear)
           local NVM_CACHE_DIR_PATH
           NVM_CACHE_DIR_PATH="$(nvm_cache_dir)"
-          if command rm -rf "${NVM_CACHE_DIR_PATH}" && command mkdir -p "${NVM_CACHE_DIR_PATH}"; then
+          if
+            if [ -n "${NVM_CACHE_DIR-}" ]; then
+              # a custom directory may be a symlink, a mount point, or hold other files, so only remove what nvm put there
+              command mkdir -p "${NVM_CACHE_DIR_PATH}/bin" "${NVM_CACHE_DIR_PATH}/src" "${NVM_CACHE_DIR_PATH}/locks" \
+                && command find "${NVM_CACHE_DIR_PATH}/bin/." "${NVM_CACHE_DIR_PATH}/src/." ! -name . -prune \
+                  \( -name 'node-v[0-9]*.[0-9]*.[0-9]*' -o -name 'iojs-v[0-9]*.[0-9]*.[0-9]*' \) -exec rm -rf {} + \
+                && command find "${NVM_CACHE_DIR_PATH}/locks/." ! -name . -prune \
+                  \( -name 'v[0-9]*.[0-9]*.[0-9]*' -o -name 'iojs-v[0-9]*.[0-9]*.[0-9]*' \) -exec rm -rf {} +
+            else
+              command rm -rf "${NVM_CACHE_DIR_PATH}" && command mkdir -p "${NVM_CACHE_DIR_PATH}"
+            fi
+          then
             nvm_echo 'nvm cache cleared.'
           else
             nvm_err "Unable to clear nvm cache: ${NVM_CACHE_DIR_PATH}"
@@ -5839,6 +5851,7 @@ nvm() {
       nvm_err "whoami: '$(whoami)'"
       nvm_err "\${HOME}: ${HOME}"
       nvm_err "\${NVM_DIR}: '$(nvm_sanitize_path "${NVM_DIR}")'"
+      nvm_err "\$NVM_CACHE_DIR: '$(nvm_sanitize_path "${NVM_CACHE_DIR-}")'"
       nvm_err "\${PATH}: $(nvm_sanitize_path "${PATH}")"
       nvm_err "\$PREFIX: '$(nvm_sanitize_path "${PREFIX-}")'"
       nvm_err "\${NPM_CONFIG_PREFIX}: '$(nvm_sanitize_path "${NPM_CONFIG_PREFIX-}")'"
@@ -6712,11 +6725,11 @@ nvm() {
       fi
 
       # Delete all files related to target version.
-      local NVM_CACHE_DIR
-      NVM_CACHE_DIR="$(nvm_cache_dir)"
+      local NVM_CACHE_DIR_PATH
+      NVM_CACHE_DIR_PATH="$(nvm_cache_dir)"
       command rm -rf \
-        "${NVM_CACHE_DIR}/bin/${NVM_SLUG_BINARY}/files" \
-        "${NVM_CACHE_DIR}/src/${NVM_SLUG_SOURCE}/files" 2>/dev/null || :
+        "${NVM_CACHE_DIR_PATH}/bin/${NVM_SLUG_BINARY}/files" \
+        "${NVM_CACHE_DIR_PATH}/src/${NVM_SLUG_SOURCE}/files" 2>/dev/null || :
       local NVM_UNINSTALL_FAILED
       NVM_UNINSTALL_FAILED=0
       if ! command rm -rf "${NVM_VERSION_PATH}"; then
@@ -7767,7 +7780,7 @@ nvm() {
         nvm_write_nvmrc nvm_hash_reset \
         nvm_prune \
         >/dev/null 2>&1
-      unset NVM_NODEJS_ORG_MIRROR NVM_IOJS_ORG_MIRROR NVM_DIR \
+      unset NVM_NODEJS_ORG_MIRROR NVM_IOJS_ORG_MIRROR NVM_DIR NVM_CACHE_DIR \
         NVM_CD_FLAGS NVM_BIN NVM_INC NVM_MAKE_JOBS NVM_INSTALL_LOCK \
         NVM_COLORS INSTALLED_COLOR SYSTEM_COLOR \
         CURRENT_COLOR NOT_INSTALLED_COLOR DEFAULT_COLOR LTS_COLOR \
