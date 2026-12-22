@@ -1,0 +1,31 @@
+#!/bin/sh
+
+# `nvm_get_make_jobs` sets the global `NVM_MAKE_JOBS` instead of echoing it, so
+# every case runs it in this shell, with its output captured to files.
+
+TMP_DIR="$(mktemp -d)" || exit 1
+trap 'command rm -rf "${TMP_DIR}"' 0
+
+die () { echo "$@" ; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+# detect 4 cores, whatever the host has
+nvm_get_os () { nvm_echo 'darwin'; }
+sysctl () { nvm_echo 4; }
+
+for value in 0 00 000; do
+  NVM_MAKE_JOBS=''
+  nvm_get_make_jobs "${value}" >"${TMP_DIR}/out" 2>"${TMP_DIR}/err" || die "${value}: failed with $?"
+  [ "_${NVM_MAKE_JOBS}" = '_3' ] || die "${value}: expected the detected job count of 3, got '${NVM_MAKE_JOBS}'"
+  nvm_grep -q "^${value} is invalid for number of \`make\` jobs, must be a natural number\$" "${TMP_DIR}/err" \
+    || die "${value}: expected it to be reported as invalid, got '$(cat "${TMP_DIR}/err")'"
+done
+
+for value in 01 08 010; do
+  NVM_MAKE_JOBS=''
+  nvm_get_make_jobs "${value}" >"${TMP_DIR}/out" 2>"${TMP_DIR}/err" || die "${value}: failed with $?"
+  [ "_${NVM_MAKE_JOBS}" = "_${value}" ] || die "${value}: expected it to be kept, got '${NVM_MAKE_JOBS}'"
+  ! nvm_grep -q 'is invalid' "${TMP_DIR}/err" || die "${value}: a valid job count was rejected"
+done

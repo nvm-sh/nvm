@@ -5263,11 +5263,10 @@ nvm_is_natural_num() {
     return 4
   fi
   case "$1" in
-    0) return 1 ;;
     -*) return 3 ;; # some BSDs return false positives for double-negated args
-    *[!0-9]*) return 2 ;; # `-eq` also accepts signs and whitespace, and in ksh, any arithmetic expression
+    *[!0-9]*) return 2 ;; # `-gt` also accepts signs and whitespace, and in ksh, any arithmetic expression
     *)
-      [ "$1" -eq "$1" ] 2>/dev/null # returns 2 if it doesn't match
+      [ "$1" -gt 0 ] 2>/dev/null # returns 1 for zero, however padded; most shells return 2 if it is out of range
     ;;
   esac
 }

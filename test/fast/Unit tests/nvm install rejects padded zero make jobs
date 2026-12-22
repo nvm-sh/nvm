@@ -1,0 +1,59 @@
+#!/bin/sh
+
+WORK="$(mktemp -d)" || exit 1
+trap 'command rm -rf "${WORK}"' 0
+
+die () { echo "$@" ; exit 1; }
+
+NVM_DIR="${WORK}/nvm"
+NVM_CACHE_DIR="${WORK}/cache"
+export NVM_DIR NVM_CACHE_DIR
+mkdir -p "${NVM_DIR}" || die 'unable to create a temp NVM_DIR'
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+unset npm_config_prefix NPM_CONFIG_PREFIX NVM_MAKE_JOBS
+
+VERSION='v20.0.0'
+JOBS_FILE="${WORK}/make-jobs"
+
+# stay offline, detect 4 cores, and record the job count that would be handed to `make -j`
+nvm_remote_version () { nvm_echo "${VERSION}"; }
+nvm_has_executable () { return 0; }
+nvm_get_os () { nvm_echo 'darwin'; }
+sysctl () { nvm_echo 4; }
+nvm_install_source () { nvm_echo "${4-}" > "${JOBS_FILE}"; return 1; }
+
+# usage: assert_jobs <description> <expected job count>
+assert_jobs () {
+  [ -f "${JOBS_FILE}" ] || die "${1}: nvm_install_source was not reached: >${OUTPUT}<"
+  JOBS="$(cat "${JOBS_FILE}")"
+  [ "_${JOBS}" = "_${2}" ] || die "${1}: expected a job count of ${2}, got >${JOBS}<"
+  rm -f "${JOBS_FILE}"
+}
+
+# usage: assert_invalid <description> <rejected job count>
+assert_invalid () {
+  case "${OUTPUT}" in
+    *"${2} is invalid for number of \`make\` jobs, must be a natural number"*) ;;
+    *) die "${1}: expected it to be reported as invalid, got >${OUTPUT}<" ;;
+  esac
+}
+
+for value in 00 000; do
+  OUTPUT="$(nvm install -s -j "${value}" "${VERSION}" 2>&1)"
+  assert_jobs "-j ${value}" 3
+  assert_invalid "-j ${value}" "${value}"
+
+  OUTPUT="$(NVM_MAKE_JOBS="${value}"; nvm install -s "${VERSION}" 2>&1)"
+  assert_jobs "NVM_MAKE_JOBS=${value}" 3
+  assert_invalid "NVM_MAKE_JOBS=${value}" "${value}"
+done
+
+# a padded positive count is still used
+OUTPUT="$(nvm install -s -j 02 "${VERSION}" 2>&1)"
+assert_jobs '-j 02' 02
+
+OUTPUT="$(NVM_MAKE_JOBS=02; nvm install -s "${VERSION}" 2>&1)"
+assert_jobs 'NVM_MAKE_JOBS=02' 02

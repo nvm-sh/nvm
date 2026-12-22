@@ -1,0 +1,28 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+for value in 0 00 000 00000000000000000000000; do
+  code=0
+  nvm_is_natural_num "${value}" || code=$?
+  [ "${code}" -eq 1 ] || die "expected ${value} to return 1, got ${code}"
+done
+
+# padded positive numbers are decimal, not octal
+for value in 01 007 08 09 010 0010; do
+  nvm_is_natural_num "${value}" || die "expected ${value} to be a natural number, got $?"
+done
+
+# padding does not make a non-number valid
+for value in 00a 0x1 0.0 +00 ' 00' '00 '; do
+  code=0
+  nvm_is_natural_num "${value}" || code=$?
+  [ "${code}" -eq 2 ] || die "expected '${value}' to return 2, got ${code}"
+done
+
+code=0
+nvm_is_natural_num -00 || code=$?
+[ "${code}" -eq 3 ] || die "expected -00 to return 3, got ${code}"
