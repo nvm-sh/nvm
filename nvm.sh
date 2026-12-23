@@ -3258,6 +3258,8 @@ nvm_ls_remote_index_tab() {
   fi
 
   nvm_is_zsh && setopt local_options shwordsplit
+  # zsh runs the last command of a pipeline in the current shell, so its `read` sets this here
+  local LTS_ALIAS_LINE
   local VERSION_LIST
   VERSION_LIST="$(nvm_download -L -s "${MIRROR}/index.tab" -o -)" || {
     nvm_err "Failed to download version list from $(nvm_sanitize_url "${MIRROR}/index.tab")"
