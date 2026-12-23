@@ -1,0 +1,22 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+tool=caller-tool
+NVM_DEBUG_COMMAND=caller-command
+
+nvm debug >/dev/null 2>&1
+[ $? = 42 ] || die 'nvm debug should exit 42'
+
+[ "${tool}" = 'caller-tool' ] || die "nvm debug changed the caller's tool to >${tool}<"
+[ "${NVM_DEBUG_COMMAND}" = 'caller-command' ] || die "nvm debug changed the caller's NVM_DEBUG_COMMAND to >${NVM_DEBUG_COMMAND}<"
+
+unset tool NVM_DEBUG_COMMAND
+nvm debug >/dev/null 2>&1
+[ $? = 42 ] || die 'nvm debug should exit 42'
+[ "_${tool-unset}" = '_unset' ] || die "nvm debug leaked tool as >${tool}<"
+[ "_${NVM_DEBUG_COMMAND-unset}" = '_unset' ] || die "nvm debug leaked NVM_DEBUG_COMMAND as >${NVM_DEBUG_COMMAND}<"

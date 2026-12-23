@@ -1,0 +1,43 @@
+#!/bin/sh
+
+NVM_DIR="$(mktemp -d)" || exit 1
+export NVM_DIR
+trap 'command rm -rf "${NVM_DIR}"' 0
+
+die () { echo "$@" ; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+\. ../../common.sh
+
+unset npm_config_prefix NPM_CONFIG_PREFIX
+
+mkdir -p "${NVM_DIR}/alias" || die 'could not create alias dir'
+make_fake_node v20.1.1 || die 'fake node v20.1.1 could not be made'
+printf '#!/bin/sh\nexit 0\n' > "${NVM_DIR}/nvm-exec" || die 'could not create the nvm-exec stub'
+chmod +x "${NVM_DIR}/nvm-exec"
+
+# usage: assert_kept <expected exit code> <nvm arguments...>
+assert_kept () {
+  EXPECTED="$1"
+  shift
+
+  NVM_EXIT_CODE=caller-code
+  CODE=0
+  nvm "$@" >"${NVM_DIR}/output" 2>&1 || CODE=$?
+  [ "${CODE}" -eq "${EXPECTED}" ] || die "nvm $*: expected exit code ${EXPECTED}, got ${CODE}"
+  [ "${NVM_EXIT_CODE}" = 'caller-code' ] || die "nvm $* changed the caller's NVM_EXIT_CODE to >${NVM_EXIT_CODE}<"
+
+  unset NVM_EXIT_CODE
+  nvm "$@" >/dev/null 2>&1
+  [ "_${NVM_EXIT_CODE-unset}" = '_unset' ] || die "nvm $* leaked NVM_EXIT_CODE as >${NVM_EXIT_CODE}<"
+}
+
+assert_kept 0 exec v20.1.1 true
+assert_kept 0 which v20.1.1
+
+for command in exec which; do
+  assert_kept 1 "${command}" v18.2.0
+  nvm_grep -q 'v18.2.0.* is not yet installed' "${NVM_DIR}/output" \
+    || die "nvm ${command} v18.2.0: expected it to be reported as not installed, got >$(cat "${NVM_DIR}/output")<"
+done

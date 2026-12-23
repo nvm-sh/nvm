@@ -1,0 +1,52 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+# nvm --help assigns NVM_NO_COLORS from --no-colors arguments only. An
+# inherited value is ignored while help prints, matching the previous behavior,
+# and must still be restored afterwards.
+HELP_NO_COLORS=''
+nvm_print_color_legend() {
+  HELP_NO_COLORS="${NVM_NO_COLORS-}"
+}
+
+j=myloop
+NVM_VERSION=caller-version
+NVM_NO_COLORS=--no-colors
+export NVM_NO_COLORS
+
+nvm --help >/dev/null || die 'nvm --help failed'
+[ "${j}" = 'myloop' ] || die "nvm --help changed the caller's j to >${j}<"
+[ "${NVM_VERSION}" = 'caller-version' ] || die "nvm --help changed the caller's NVM_VERSION to >${NVM_VERSION}<"
+[ "${NVM_NO_COLORS}" = '--no-colors' ] || die "nvm --help changed the exported NVM_NO_COLORS to >${NVM_NO_COLORS}<"
+[ -z "${HELP_NO_COLORS}" ] || die "nvm --help should ignore an inherited NVM_NO_COLORS while printing; legend saw >${HELP_NO_COLORS}<"
+
+nvm -h >/dev/null || die 'nvm -h failed'
+[ "${j}" = 'myloop' ] || die "nvm -h changed the caller's j to >${j}<"
+[ "${NVM_VERSION}" = 'caller-version' ] || die "nvm -h changed the caller's NVM_VERSION to >${NVM_VERSION}<"
+[ "${NVM_NO_COLORS}" = '--no-colors' ] || die "nvm -h changed the exported NVM_NO_COLORS to >${NVM_NO_COLORS}<"
+
+nvm help >/dev/null || die 'nvm help failed'
+[ "${j}" = 'myloop' ] || die "nvm help changed the caller's j to >${j}<"
+
+HELP_NO_COLORS='unset'
+nvm --help --no-colors >/dev/null || die 'nvm --help --no-colors failed'
+[ "${HELP_NO_COLORS}" = '--no-colors' ] || die "nvm --help --no-colors did not honor --no-colors; legend saw >${HELP_NO_COLORS}<"
+[ "${NVM_NO_COLORS}" = '--no-colors' ] || die "nvm --help --no-colors changed the exported NVM_NO_COLORS to >${NVM_NO_COLORS}<"
+[ "${j}" = 'myloop' ] || die "nvm --help --no-colors changed the caller's j to >${j}<"
+
+unset NVM_NO_COLORS
+HELP_NO_COLORS='unset'
+nvm --help --no-colors >/dev/null || die 'nvm --help --no-colors without an inherited NVM_NO_COLORS failed'
+[ "${HELP_NO_COLORS}" = '--no-colors' ] || die "nvm --help --no-colors did not honor --no-colors; legend saw >${HELP_NO_COLORS}<"
+[ "_${NVM_NO_COLORS-unset}" = '_unset' ] || die "nvm --help --no-colors leaked NVM_NO_COLORS as >${NVM_NO_COLORS}<"
+
+HELP="$(nvm --help 2>&1)"
+case "${HELP}" in
+  *'Node Version Manager (v'*) ;;
+  *) die "nvm --help did not print the version header; got >${HELP}<" ;;
+esac

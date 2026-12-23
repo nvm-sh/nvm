@@ -4746,6 +4746,7 @@ nvm_install_source() {
   local VERSION_PATH
   VERSION_PATH=''
 
+  local PROGRESS_BAR
   if [ "${NVM_NO_PROGRESS-}" = "1" ]; then
     # --silent, --show-error, use short option as @samrocketman mentions the compatibility issue.
     PROGRESS_BAR="-sS"
@@ -5316,6 +5317,7 @@ nvm_write_nvmrc() {
 # Check version dir permissions
 nvm_check_file_permissions() {
   nvm_is_zsh && setopt local_options nonomatch
+  local FILE
   for FILE in "$1"/* "$1"/.[!.]* "$1"/..?* ; do
     if [ -d "$FILE" ]; then
       if [ -n "${NVM_DEBUG-}" ]; then
@@ -5648,7 +5650,9 @@ nvm() {
     case $NVM_i in
       --) break ;;
       '-h'|'help'|'--help')
+        local NVM_NO_COLORS
         NVM_NO_COLORS=""
+        local j
         for j in "$@"; do
           if [ "${j}" = '--no-colors' ]; then
             NVM_NO_COLORS="${j}"
@@ -5660,6 +5664,7 @@ nvm() {
         NVM_IOJS_PREFIX="$(nvm_iojs_prefix)"
         local NVM_NODE_PREFIX
         NVM_NODE_PREFIX="$(nvm_node_prefix)"
+        local NVM_VERSION
         NVM_VERSION="$(nvm --version)"
         nvm_echo
         nvm_echo "Node Version Manager (v${NVM_VERSION})"
@@ -5897,6 +5902,7 @@ nvm() {
 
       local NVM_TEST_TOOLS
       local NVM_ADD_TEST_TOOLS
+      local tool
       NVM_TEST_TOOLS="git grep"
       NVM_ADD_TEST_TOOLS="sed cut basename rm mkdir xargs"
       if [ "darwin" != "$(nvm_get_os)" ] && [ "freebsd" != "$(nvm_get_os)" ]; then
@@ -5927,6 +5933,7 @@ nvm() {
       unset NVM_TEST_TOOLS NVM_ADD_TEST_TOOLS
 
       local NVM_DEBUG_OUTPUT
+      local NVM_DEBUG_COMMAND
       for NVM_DEBUG_COMMAND in 'nvm current' 'which node' 'which iojs' 'which npm'; do
         NVM_DEBUG_OUTPUT="$(${NVM_DEBUG_COMMAND} 2>&1)"
         nvm_err "${NVM_DEBUG_COMMAND}: $(nvm_sanitize_path "${NVM_DEBUG_OUTPUT}")"
@@ -7161,6 +7168,7 @@ nvm() {
         NVM_VERSION="$(nvm_version current)" ||:
       fi
 
+      local NVM_EXIT_CODE
       nvm_ensure_version_installed "${NVM_provided_version}"
       NVM_EXIT_CODE=$?
       if [ "${NVM_EXIT_CODE}" != "0" ]; then
@@ -7401,6 +7409,7 @@ nvm() {
         return 8
       fi
 
+      local NVM_EXIT_CODE
       nvm_ensure_version_installed "${NVM_provided_version}"
       NVM_EXIT_CODE=$?
       if [ "${NVM_EXIT_CODE}" != "0" ]; then

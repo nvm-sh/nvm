@@ -1,0 +1,47 @@
+#!/bin/sh
+
+NVM_CACHE_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR
+
+TEST_DIR=''
+ORIG_NVM_DIR="${NVM_DIR-}"
+
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+  NVM_DIR="${ORIG_NVM_DIR}"
+  export NVM_DIR
+  command rm -rf "${NVM_CACHE_DIR-}"
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+trap cleanup 0
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+\. ../../common.sh
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temp dir'
+mkdir -p "${TEST_DIR}/tree/dir" || die 'could not create permission tree'
+touch "${TEST_DIR}/tree/file" "${TEST_DIR}/tree/dir/nested" || die 'could not create permission tree files'
+
+FILE=caller-file
+nvm_check_file_permissions "${TEST_DIR}/tree" || die 'expected a writable tree to pass'
+[ "${FILE}" = 'caller-file' ] || die "nvm_check_file_permissions changed the caller's FILE to >${FILE}<"
+
+unset FILE
+nvm_check_file_permissions "${TEST_DIR}/tree" || die 'expected a writable tree to pass'
+[ "_${FILE-unset}" = '_unset' ] || die "nvm_check_file_permissions leaked FILE as >${FILE}<"
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}/alias" || die 'could not create alias dir'
+make_fake_node v20.1.1 || die 'fake node v20.1.1 could not be made'
+
+FILE=caller-file
+nvm uninstall v20.1.1 >/dev/null 2>&1 || die 'nvm uninstall v20.1.1 failed'
+[ "${FILE}" = 'caller-file' ] || die "nvm uninstall changed the caller's FILE to >${FILE}<"

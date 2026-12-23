@@ -1,0 +1,47 @@
+#!/bin/sh
+
+NVM_CACHE_DIR="$(mktemp -d)" || exit 1
+export NVM_CACHE_DIR
+
+LOG=''
+
+cleanup () {
+  command rm -rf "${NVM_CACHE_DIR-}"
+  [ -z "${LOG}" ] || command rm -f "${LOG}"
+  unset -f nvm_download_artifact
+}
+
+die () { echo "$@" ; cleanup ; exit 1; }
+
+trap cleanup 0
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+unset NVM_NO_PROGRESS
+
+LOG="$(mktemp)" || die 'could not create log file'
+
+# Fail the download after PROGRESS_BAR is chosen, so the test stays offline.
+nvm_download_artifact() {
+  printf '%s\n' "${PROGRESS_BAR-}" > "${LOG}"
+  return 1
+}
+
+PROGRESS_BAR=caller-progress
+nvm_install_source node '' v20.0.0 1 >/dev/null 2>&1
+[ "$(cat "${LOG}")" = '--progress-bar' ] || die "nvm_install_source should download with --progress-bar; mock saw >$(cat "${LOG}")<"
+[ "${PROGRESS_BAR}" = 'caller-progress' ] || die "nvm_install_source changed the caller's PROGRESS_BAR to >${PROGRESS_BAR}<"
+
+unset PROGRESS_BAR
+: > "${LOG}"
+nvm_install_source node '' v20.0.0 1 >/dev/null 2>&1
+[ "$(cat "${LOG}")" = '--progress-bar' ] || die "nvm_install_source should download with --progress-bar; mock saw >$(cat "${LOG}")<"
+[ "_${PROGRESS_BAR-unset}" = '_unset' ] || die "nvm_install_source leaked PROGRESS_BAR as >${PROGRESS_BAR}<"
+
+PROGRESS_BAR=caller-progress
+: > "${LOG}"
+NVM_NO_PROGRESS=1 nvm_install_source node '' v20.0.0 1 >/dev/null 2>&1
+[ "$(cat "${LOG}")" = '-sS' ] || die "nvm_install_source with NVM_NO_PROGRESS=1 should download with -sS; mock saw >$(cat "${LOG}")<"
+[ "${PROGRESS_BAR}" = 'caller-progress' ] || die "nvm_install_source with NVM_NO_PROGRESS=1 changed the caller's PROGRESS_BAR to >${PROGRESS_BAR}<"
