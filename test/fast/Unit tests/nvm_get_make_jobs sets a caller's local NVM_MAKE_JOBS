@@ -1,0 +1,27 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+# detect 4 cores, whatever the host has
+nvm_get_os () { nvm_echo 'darwin'; }
+sysctl () { nvm_echo 4; }
+
+# usage: assert_local <expected job count> [<job count argument>]
+# in bash, an `unset` in a called function removes the caller's local, and exposes the global
+assert_local () {
+  local NVM_MAKE_JOBS
+  NVM_MAKE_JOBS=local
+  nvm_get_make_jobs "${2-}" >/dev/null 2>&1
+  [ "_${NVM_MAKE_JOBS}" = "_${1}" ] || die "'${2-}': expected a job count of ${1}, got '${NVM_MAKE_JOBS}'"
+}
+
+for value in 5 nope ''; do
+  EXPECTED=3
+  [ "${value}" != 5 ] || EXPECTED=5
+  NVM_MAKE_JOBS=global
+  assert_local "${EXPECTED}" "${value}"
+  [ "_${NVM_MAKE_JOBS}" = '_global' ] || die "'${value}': the global NVM_MAKE_JOBS was changed to '${NVM_MAKE_JOBS}'"
+done

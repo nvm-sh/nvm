@@ -4612,7 +4612,6 @@ nvm_get_make_jobs() {
     nvm_echo "number of \`make\` jobs: ${NVM_MAKE_JOBS}"
     return
   elif [ -n "${1-}" ]; then
-    unset NVM_MAKE_JOBS
     nvm_err "$1 is invalid for number of \`make\` jobs, must be a natural number"
   fi
   local NVM_OS
@@ -5983,6 +5982,11 @@ nvm() {
       NVM_MIN_VERSION="${NVM_MIN-}"
       local NVM_MIN_SOURCE
       NVM_MIN_SOURCE='$NVM_MIN'
+      # a local, so that a job count given with `-j`, or detected, is not inherited by the next install
+      local NVM_INHERITED_MAKE_JOBS
+      NVM_INHERITED_MAKE_JOBS="${NVM_MAKE_JOBS-}"
+      local NVM_MAKE_JOBS
+      NVM_MAKE_JOBS="${NVM_INHERITED_MAKE_JOBS}"
 
       while [ $# -ne 0 ]; do
         case "$1" in

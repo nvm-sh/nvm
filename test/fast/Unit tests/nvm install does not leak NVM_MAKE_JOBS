@@ -1,0 +1,57 @@
+#!/bin/sh
+
+WORK="$(mktemp -d)" || exit 1
+trap 'command rm -rf "${WORK}"' 0
+
+die () { echo "$@" ; exit 1; }
+
+NVM_DIR="${WORK}/nvm"
+NVM_CACHE_DIR="${WORK}/cache"
+export NVM_DIR NVM_CACHE_DIR
+mkdir -p "${NVM_DIR}" || die 'unable to create a temp NVM_DIR'
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+unset npm_config_prefix NPM_CONFIG_PREFIX NVM_MAKE_JOBS
+
+VERSION='v20.0.0'
+JOBS_FILE="${WORK}/make-jobs"
+
+# stay offline, detect 4 cores, and record the job count that would be handed to `make -j`
+nvm_remote_version () { nvm_echo "${VERSION}"; }
+nvm_has_executable () { return 0; }
+nvm_get_os () { nvm_echo 'darwin'; }
+sysctl () { nvm_echo 4; }
+nvm_install_source () { nvm_echo "${4-}" > "${JOBS_FILE}"; return 1; }
+
+# usage: assert_install <expected job count> <expected NVM_MAKE_JOBS afterwards> <nvm install arguments...>
+# runs in this shell, not a command substitution, so that a leak is visible
+assert_install () {
+  EXPECTED_JOBS="$1"
+  EXPECTED_AFTER="$2"
+  shift 2
+  rm -f "${JOBS_FILE}"
+  nvm install "$@" "${VERSION}" >"${WORK}/output" 2>&1
+  [ -f "${JOBS_FILE}" ] || die "nvm install $*: nvm_install_source was not reached: >$(cat "${WORK}/output")<"
+  JOBS="$(cat "${JOBS_FILE}")"
+  [ "_${JOBS}" = "_${EXPECTED_JOBS}" ] || die "nvm install $*: expected a job count of ${EXPECTED_JOBS}, got >${JOBS}<"
+  [ "_${NVM_MAKE_JOBS-unset}" = "_${EXPECTED_AFTER}" ] \
+    || die "nvm install $*: expected NVM_MAKE_JOBS to be >${EXPECTED_AFTER}< afterwards, got >${NVM_MAKE_JOBS-unset}<"
+}
+
+# neither an explicit, detected, nor invalid count affects the next install
+assert_install 2 unset -s -j 2
+assert_install 3 unset -s
+assert_install 3 unset -s -j nope
+assert_install 3 unset -s
+
+# the caller's own value is used, and is kept
+NVM_MAKE_JOBS=7
+assert_install 7 7 -s
+assert_install 2 7 -s -j 2
+assert_install 3 7 -s -j nope
+assert_install 7 7 -s
+
+NVM_MAKE_JOBS='V=1'
+assert_install 3 'V=1' -s
