@@ -751,7 +751,7 @@ export NVM_NODEJS_ORG_MIRROR=https://unofficial-builds.nodejs.org/download/relea
 | `linux-x86` (32-bit) | v9.x and earlier | v8.16.0 through v21.x |
 | `linux-armv6l` | v11.x and earlier | v8.16.0 through v22.x |
 | `linux-armv7l` | v23.x and earlier | none |
-| `linux-x64-musl` (Alpine) | v24.20.0+ and v26.8.0+ only | v8.16.0 and later |
+| `linux-x64-musl` (Alpine) | v22.23.3+, v24.20.0+, and v26.8.0+ only | v8.16.0 and later |
 | `linux-arm64-musl` (Alpine) | none | v20.20.1 and later |
 | `linux-loong64` | none | v18.18.0 and later |
 | `linux-riscv64` | none | v17.7.1 through v26.0.0 |
@@ -1119,7 +1119,7 @@ curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash
 
 _Note: Alpine 3.5 can only install NodeJS versions up to v6.9.5, Alpine 3.6 can only install versions up to v6.10.3, Alpine 3.7 installs versions up to v8.9.3, Alpine 3.8 installs versions up to v8.14.0, Alpine 3.9 installs versions up to v10.19.0, Alpine 3.10 installs versions up to v10.24.1, Alpine 3.11 installs versions up to v12.22.6, Alpine 3.12 installs versions up to v12.22.12, Alpine 3.13 & 3.14 install versions up to v14.20.0, Alpine 3.15 & 3.16 install versions up to v16.16.0 (**These are all versions on the main branch**). Alpine 3.5 - 3.12 required the package [`python2`](https://www.python.org/) to build NodeJS, as they are older versions to build. Alpine 3.13+ requires `python3` to successfully build newer NodeJS versions, but you can use `python2` with Alpine 3.13+ if you need to build versions of node supported in Alpine 3.5 - 3.15, you just need to specify what version of NodeJS you need to install in the package install script._
 
-The Node project now publishes an official `linux-x64-musl` binary for some recent releases (v24.20.0+ and v26.8.0+; no v25 release has one). There is no official `arm64` musl binary.
+The Node project now publishes an official `linux-x64-musl` binary for some recent releases (v22.23.3+, v24.20.0+, and v26.8.0+; no v23 or v25 release has one). There is no official `arm64` musl binary.
 
 As a potential alternative, [@mhart](https://github.com/mhart) (a Node contributor) has some [Docker images for Alpine Linux with Node and optionally, npm, pre-installed](https://github.com/mhart/alpine-node).
 
