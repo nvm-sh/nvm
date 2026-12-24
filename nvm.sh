@@ -4942,11 +4942,28 @@ nvm_npm_global_modules() {
       nvm use "${VERSION}"
     fi >/dev/null || exit $?
     # npm list can emit a usable tree before reporting dependency problems.
-    { nvm_npm list -g --depth=0 2>/dev/null || :; } | command sed -e '1d' -e '/UNMET PEER DEPENDENCY/d' -e 's/^[^[:alnum:]@(]*\([[:alnum:]@(]\)/- \1/'
+    # A successful command with no output gets a blank header. Print the
+    # header's line number before discarding it, even if no packages remain.
+    {
+      if nvm_npm list -g --depth=0 2>/dev/null; then
+        nvm_echo ''
+      fi
+    } | command sed -e '1=' -e '1d' -e '/UNMET PEER DEPENDENCY/d' -e 's/^[^[:alnum:]@(]*\([[:alnum:]@(]\)/- \1/' || exit $?
+    # npm can be uninstalled like any other global package, which only matters if nothing was listed
+    nvm_has npm || exit 5
   ) || NVM_NPM_LIST_STATUS=$?
+  if [ "${NVM_NPM_LIST_STATUS}" -eq 5 ] && [ -n "${NPMLIST}" ]; then
+    NVM_NPM_LIST_STATUS=0
+  fi
   if [ "${2-}" = '--resolved' ] && [ "${NVM_NPM_LIST_STATUS}" -ne 0 ]; then
     return "${NVM_NPM_LIST_STATUS}"
   fi
+  if [ "${2-}" = '--resolved' ] && [ -z "${NPMLIST}" ]; then
+    nvm_err "Failed listing global packages from ${VERSION}."
+    nvm_err "To see why, run \`nvm exec ${VERSION} npm list -g --depth=0\`."
+    return 1
+  fi
+  NPMLIST="${NPMLIST#1}"
 
   local INSTALLS
   INSTALLS=$(nvm_echo "${NPMLIST}" | command sed -e '/ -> / d' -e '/\(empty\)/ d' -e 's/^.* \(.*@[^ ]*\).*/\1/' -e '/^npm@[^ ]*.*$/ d' -e '/^corepack@[^ ]*.*$/ d' | command xargs)
@@ -4967,14 +4984,24 @@ nvm_reinstall_packages() {
   fi
 
   local NVM_NPMLIST
-  NVM_NPMLIST="$(nvm_npm_global_modules "${NVM_VERSION}" --resolved)" || return $?
+  local NVM_REINSTALL_EXIT_CODE
+  NVM_REINSTALL_EXIT_CODE=''
+  NVM_NPMLIST="$(nvm_npm_global_modules "${NVM_VERSION}" --resolved)" || NVM_REINSTALL_EXIT_CODE=$?
+  if [ "${NVM_REINSTALL_EXIT_CODE}" = 5 ]; then
+    if [ "${2-}" = '--allow-missing-npm' ]; then
+      nvm_echo "npm is not available in ${NVM_VERSION}, so there are no global packages to reinstall."
+      return 0
+    fi
+    nvm_err "npm is not available in ${NVM_VERSION}, so its global packages can not be reinstalled."
+  fi
+  if [ -n "${NVM_REINSTALL_EXIT_CODE}" ]; then
+    return "${NVM_REINSTALL_EXIT_CODE}"
+  fi
   local NVM_INSTALLS
   local NVM_LINKS
   NVM_INSTALLS="${NVM_NPMLIST%% //// *}"
   NVM_LINKS="${NVM_NPMLIST##* //// }"
 
-  local NVM_REINSTALL_EXIT_CODE
-  NVM_REINSTALL_EXIT_CODE=''
   nvm_echo "Reinstalling global packages from ${NVM_VERSION}..."
   if [ -n "${NVM_INSTALLS}" ]; then
     nvm_echo "${NVM_INSTALLS}" | (nvm_cd_root && command xargs npm install -g --quiet) || NVM_REINSTALL_EXIT_CODE=$?
@@ -6444,7 +6471,7 @@ nvm() {
             fi
           fi
           if [ $NVM_EXIT_CODE -eq 0 ] && [ -n "${NVM_REINSTALL_PACKAGES_FROM-}" ] && [ "_${NVM_REINSTALL_PACKAGES_FROM}" != "_N/A" ]; then
-            nvm_reinstall_packages "${NVM_REINSTALL_PACKAGES_FROM}"
+            nvm_reinstall_packages "${NVM_REINSTALL_PACKAGES_FROM}" --allow-missing-npm
             NVM_EXIT_CODE=$?
           fi
         fi
@@ -6582,7 +6609,7 @@ nvm() {
             fi
           fi
           if [ $NVM_EXIT_CODE -eq 0 ] && [ -n "${NVM_REINSTALL_PACKAGES_FROM-}" ] && [ "_${NVM_REINSTALL_PACKAGES_FROM}" != "_N/A" ]; then
-            nvm_reinstall_packages "${NVM_REINSTALL_PACKAGES_FROM}"
+            nvm_reinstall_packages "${NVM_REINSTALL_PACKAGES_FROM}" --allow-missing-npm
             NVM_EXIT_CODE=$?
           fi
         else
