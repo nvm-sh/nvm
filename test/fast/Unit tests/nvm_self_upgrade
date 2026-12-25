@@ -1,0 +1,592 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+\. ../../common.sh
+
+# Rejects extra CLI arguments with exit 127
+try_err nvm_self_upgrade extra
+[ "${CAPTURED_EXIT_CODE}" = '127' ] \
+  || die "expected exit 127, got ${CAPTURED_EXIT_CODE}"
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+
+# Rejects symlinked NVM_DIR even with trailing /. before release discovery
+mkdir -p "${TEST_ROOT}/real" || die 'mkdir real failed'
+cat > "${TEST_ROOT}/real/nvm.sh" <<'EOF' || die 'write real/nvm.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.0.0'
+    ;;
+  esac
+}
+EOF
+ln -s "${TEST_ROOT}/real" "${TEST_ROOT}/link" || die 'ln link failed'
+LINK_DISC="${TEST_ROOT}/link-disc"
+rm -f "${LINK_DISC}"
+(
+  NVM_DIR="${TEST_ROOT}/link/."
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_get_latest() { : > "${LINK_DISC}"; return 1; }
+  try_err nvm_self_upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'invalid, symlinked, or does not contain nvm.sh'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'symlinked NVM_DIR with trailing /. must be rejected with symlink diagnostic'
+[ ! -e "${LINK_DISC}" ] || die 'symlinked NVM_DIR must fail before release discovery'
+
+# Reloading a newer nvm.sh that removes nvm_self_upgrade_release_lock still cleans lock
+# and never alters caller signal traps
+FUTURE_DIR="${TEST_ROOT}/future-reload"
+mkdir -p "${FUTURE_DIR}" || die 'mkdir future-reload failed'
+cat > "${FUTURE_DIR}/nvm.sh" <<'EOF' || die 'write future-reload/nvm.sh failed'
+unset -f nvm_self_upgrade_release_lock 2>/dev/null || :
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+EOF
+(
+  NVM_DIR="${FUTURE_DIR}"
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm() {
+    case "${1-}" in
+      "--version" | "-v") nvm_echo '8.0.0' ;;
+    esac
+  }
+  trap 'echo caller-hup-untouched' HUP
+  unset NVM_UPGRADE_DIR NVM_LOCK_DIR NVM_LATEST_VERSION NVM_DISK_VERSION \
+    NVM_CURRENT_VERSION NVM_UPGRADE_MODE NVM_REMOTE_NAME NVM_NEW_VERSION NVM_RELOAD_OK
+  nvm_self_upgrade >/dev/null || exit 1
+  [ ! -d "${FUTURE_DIR}/.nvm-self-upgrade.lock" ] || exit 1
+  for LEAK_VAR in NVM_UPGRADE_DIR NVM_LOCK_DIR NVM_LATEST_VERSION NVM_DISK_VERSION \
+    NVM_CURRENT_VERSION NVM_UPGRADE_MODE NVM_REMOTE_NAME NVM_NEW_VERSION NVM_RELOAD_OK; do
+    eval "[ -z \"\${${LEAK_VAR}+x}\" ]" || exit 1
+  done
+  trap > "${TEST_ROOT}/future.traps"
+  case "$(cat "${TEST_ROOT}/future.traps")" in
+    *'caller-hup-untouched'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'reload success must remove lock, avoid leaking caller variables, and leave caller traps untouched'
+
+# Reload failure after new nvm.sh removes nvm_self_upgrade_release_lock emits recovery diagnostic,
+# retains lock directory for inspection, and never executes a same-named PATH binary
+FAIL_HELPER_DIR="${TEST_ROOT}/future-reload-fail"
+FAIL_PASS_MARKER="${TEST_ROOT}/future-reload-fail.pass"
+DECOY_BIN="${TEST_ROOT}/decoy-bin"
+DECOY_HIT="${TEST_ROOT}/decoy-release-lock-hit"
+mkdir -p "${FAIL_HELPER_DIR}" "${DECOY_BIN}" || die 'mkdir future-reload-fail failed'
+cat > "${DECOY_BIN}/nvm_self_upgrade_release_lock" <<EOF || die 'write decoy release_lock failed'
+#!/bin/sh
+: > "${DECOY_HIT}"
+exit 0
+EOF
+chmod 0755 "${DECOY_BIN}/nvm_self_upgrade_release_lock" || die 'chmod decoy release_lock failed'
+cat > "${FAIL_HELPER_DIR}/nvm.sh" <<EOF || die 'write future-reload-fail/nvm.sh failed'
+nvm_echo() { command printf '%s\n' "\$*"; }
+nvm() {
+  case "\${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+if [ -f "${FAIL_PASS_MARKER}" ]; then
+  unset -f nvm_self_upgrade_release_lock 2>/dev/null || :
+  return 1
+fi
+: > "${FAIL_PASS_MARKER}"
+EOF
+(
+  PATH="${DECOY_BIN}:${PATH}:"
+  export PATH
+  NVM_DIR="${FAIL_HELPER_DIR}"
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm() {
+    case "${1-}" in
+      "--version" | "-v") nvm_echo '8.0.0' ;;
+    esac
+  }
+  FAIL_RC=0
+  set +x
+  nvm_self_upgrade >/dev/null 2>"${TEST_ROOT}/fail.err" || FAIL_RC=$?
+  [ "${FAIL_RC}" = '1' ] || exit 1
+  case "$(cat "${TEST_ROOT}/fail.err")" in
+    *'Failed to roll back after reloading'*'inspect'*) ;;
+    *) exit 1 ;;
+  esac
+  [ -d "${FAIL_HELPER_DIR}/.nvm-self-upgrade.lock" ] || exit 1
+) || die 'reload failure without nvm_self_upgrade_release_lock must warn and retain lock'
+[ ! -e "${DECOY_HIT}" ] || die 'missing nvm_self_upgrade_release_lock must not execute PATH binary'
+
+# Preflight validation failure under zsh err_return (or sh -e) still releases lock and emits diagnostic
+ERR_RET_DIR="${TEST_ROOT}/err-return-preflight"
+mkdir -p "${ERR_RET_DIR}" || die 'mkdir err-return-preflight failed'
+cat > "${ERR_RET_DIR}/nvm.sh" <<'EOF' || die 'write err-return-preflight/nvm.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+return 1
+EOF
+ERR_RET_RC=0
+if [ -n "${ZSH_VERSION-}" ]; then
+  zsh -o err_return -c '
+    NVM_SH="$1"
+    UP_DIR="$2"
+    set -- --no-use
+    . "${NVM_SH}"
+    set --
+    NVM_DIR="${UP_DIR}"
+    nvm_has_executable() { [ "${1-}" = "curl" ]; }
+    nvm_get_latest() { nvm_echo "v8.1.0"; }
+    nvm() {
+      case "${1-}" in
+        "--version" | "-v") nvm_echo "8.0.0" ;;
+      esac
+    }
+    nvm_self_upgrade
+  ' _ '../../../nvm.sh' "${ERR_RET_DIR}" >"${TEST_ROOT}/er.out" 2>"${TEST_ROOT}/er.err" || ERR_RET_RC=$?
+else
+  sh -e -c '
+    NVM_SH="$1"
+    UP_DIR="$2"
+    set -- --no-use
+    . "${NVM_SH}"
+    set --
+    NVM_DIR="${UP_DIR}"
+    nvm_has_executable() { [ "${1-}" = "curl" ]; }
+    nvm_get_latest() { nvm_echo "v8.1.0"; }
+    nvm() {
+      case "${1-}" in
+        "--version" | "-v") nvm_echo "8.0.0" ;;
+      esac
+    }
+    nvm_self_upgrade
+  ' _ '../../../nvm.sh' "${ERR_RET_DIR}" >"${TEST_ROOT}/er.out" 2>"${TEST_ROOT}/er.err" || ERR_RET_RC=$?
+fi
+[ "${ERR_RET_RC}" = '1' ] \
+  || die "preflight failure under errexit/err_return expected exit 1, got '${ERR_RET_RC}'"
+[ ! -e "${ERR_RET_DIR}/.nvm-self-upgrade.lock" ] \
+  || die 'preflight failure under errexit/err_return stranded lock directory'
+case "$(cat "${TEST_ROOT}/er.err")" in
+  *'Failed to validate'*'before reload'*) ;;
+  *) die "expected preflight diagnostic under errexit/err_return, got '$(cat "${TEST_ROOT}/er.err")'" ;;
+esac
+
+# Post-lock state recheck: nvm.sh swapped to a symlink during release discovery fails instead of returning 0
+SWAP_DIR="${TEST_ROOT}/swap-symlink"
+SWAP_TARGET="${TEST_ROOT}/swap-target.sh"
+mkdir -p "${SWAP_DIR}" || die 'mkdir swap-symlink failed'
+cat > "${SWAP_TARGET}" <<'EOF' || die 'write swap-target.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+EOF
+cp "${SWAP_TARGET}" "${SWAP_DIR}/nvm.sh" || die 'cp swap nvm.sh failed'
+(
+  NVM_DIR="${SWAP_DIR}"
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_get_latest() {
+    rm -f "${SWAP_DIR}/nvm.sh" && ln -s "${SWAP_TARGET}" "${SWAP_DIR}/nvm.sh"
+    nvm_echo 'v8.1.0'
+  }
+  nvm() {
+    case "${1-}" in
+      "--version" | "-v") nvm_echo '8.1.0' ;;
+    esac
+  }
+  try_err nvm_self_upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'Unable to determine the installed nvm version'*) ;;
+    *) exit 1 ;;
+  esac
+  [ ! -e "${SWAP_DIR}/.nvm-self-upgrade.lock" ] || exit 1
+) || die 'post-lock recheck must reject nvm.sh replaced with symlink during discovery'
+
+# Post-lock mode recheck: script install gaining .git during discovery aborts before script upgrade
+MODE_DIR="${TEST_ROOT}/mode-drift"
+MODE_STEP_GUARD="${TEST_ROOT}/mode-drift-script-called"
+mkdir -p "${MODE_DIR}" || die 'mkdir mode-drift failed'
+cat > "${MODE_DIR}/nvm.sh" <<'EOF' || die 'write mode-drift nvm.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.0.0'
+    ;;
+  esac
+}
+EOF
+rm -f "${MODE_STEP_GUARD}"
+(
+  NVM_DIR="${MODE_DIR}"
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_self_upgrade_script() { : > "${MODE_STEP_GUARD}"; return 0; }
+  nvm_get_latest() {
+    mkdir -p "${MODE_DIR}/.git"
+    nvm_echo 'v8.1.0'
+  }
+  nvm() {
+    case "${1-}" in
+      "--version" | "-v") nvm_echo '8.0.0' ;;
+    esac
+  }
+  try_err nvm_self_upgrade
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'changed to a git repository'*) ;;
+    *) exit 1 ;;
+  esac
+  [ ! -e "${MODE_DIR}/.nvm-self-upgrade.lock" ] || exit 1
+) || die 'post-lock recheck must abort if .git appears during script release discovery'
+[ ! -e "${MODE_STEP_GUARD}" ] || die 'mode drift must not execute nvm_self_upgrade_script'
+
+# Never downgrade a newer loaded shell version even if disk and latest are older
+DOWN_DIR="${TEST_ROOT}/no-shell-downgrade"
+mkdir -p "${DOWN_DIR}" || die 'mkdir no-shell-downgrade failed'
+cat > "${DOWN_DIR}/nvm.sh" <<'EOF' || die 'write down nvm.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.0.0'
+    ;;
+  esac
+}
+EOF
+(
+  NVM_DIR="${DOWN_DIR}"
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_get_latest() { nvm_echo 'v8.0.0'; }
+  nvm() {
+    case "${1-}" in
+      "--version" | "-v") nvm_echo '8.2.0' ;;
+    esac
+  }
+  DOWN_RC=0
+  nvm_self_upgrade >"${TEST_ROOT}/down.out" 2>/dev/null || DOWN_RC=$?
+  [ "${DOWN_RC}" = '0' ] || exit 1
+  case "$(cat "${TEST_ROOT}/down.out")" in
+    *'Loaded nvm (v8.2.0) is newer than the latest release (v8.0.0); skipping upgrade.'*) ;;
+    *) exit 1 ;;
+  esac
+  [ "$(nvm --version)" = '8.2.0' ] || exit 1
+  [ ! -e "${DOWN_DIR}/.nvm-self-upgrade.lock" ] || exit 1
+) || die 'nvm_self_upgrade must not downgrade a newer loaded shell version'
+
+# Real SIGTERM during preflight validation of a newly upgraded git checkout rolls back HEAD and releases lock
+if command -v git >/dev/null 2>&1; then
+  PF_DIR="${TEST_ROOT}/pf-sigterm-git"
+  PF_TPL="${TEST_ROOT}/pf-empty-tpl"
+  PF_PIDFILE="${TEST_ROOT}/pf-sig-pid"
+  mkdir -p "${PF_DIR}" "${PF_TPL}" || die 'mkdir pf-sigterm-git failed'
+  rm -f "${PF_PIDFILE}"
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_PREFIX \
+      GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+      GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM \
+      GIT_TEMPLATE_DIR GIT_ALLOW_PROTOCOL GIT_PROTOCOL_FROM_USER
+    GIT_TEMPLATE_DIR="${PF_TPL}"
+    GIT_CONFIG_GLOBAL='/dev/null'
+    GIT_CONFIG_NOSYSTEM=1
+    GIT_AUTHOR_NAME='nvm-test'
+    GIT_AUTHOR_EMAIL='nvm-test@example.invalid'
+    GIT_COMMITTER_NAME='nvm-test'
+    GIT_COMMITTER_EMAIL='nvm-test@example.invalid'
+    export GIT_TEMPLATE_DIR GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM \
+      GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+    git -C "${PF_DIR}" init -q || exit 1
+    cat > "${PF_DIR}/nvm.sh" <<'EOF' || exit 1
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.0.0'
+    ;;
+  esac
+}
+EOF
+    git -C "${PF_DIR}" add nvm.sh && git -C "${PF_DIR}" commit -qm v8.0.0 && git -C "${PF_DIR}" tag v8.0.0 || exit 1
+    PF_ORIG="$(git -C "${PF_DIR}" rev-parse HEAD)" || exit 1
+    cat > "${PF_DIR}/nvm.sh" <<EOF || exit 1
+sh -c 'printf "%s\n" "\$PPID"' > "${PF_PIDFILE}.tmp" && mv "${PF_PIDFILE}.tmp" "${PF_PIDFILE}"
+sleep 10 &
+wait "\$!"
+nvm_echo() { command printf '%s\n' "\$*"; }
+nvm() {
+  case "\${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+EOF
+    git -C "${PF_DIR}" add nvm.sh && git -C "${PF_DIR}" commit -qm v8.1.0 && git -C "${PF_DIR}" tag v8.1.0 || exit 1
+    git -C "${PF_DIR}" remote add origin "file://${PF_DIR}" || exit 1
+    git -C "${PF_DIR}" checkout -q --detach v8.0.0 || exit 1
+    (
+      NVM_DIR="${PF_DIR}"
+      nvm_has_executable() { [ "${1-}" = 'git' ] || [ "${1-}" = 'curl' ]; }
+      nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${PF_DIR}" ]; }
+      nvm_get_latest() { nvm_echo 'v8.1.0'; }
+      nvm() {
+        case "${1-}" in
+          "--version" | "-v") nvm_echo '8.0.0' ;;
+        esac
+      }
+      nvm_self_upgrade
+    ) >/dev/null 2>&1 &
+    PF_OUTER=$!
+    WAIT_TICKS=0
+    while [ ! -s "${PF_PIDFILE}" ] && [ "${WAIT_TICKS}" -lt 50 ]; do
+      sleep 0.1 2>/dev/null || sleep 1
+      WAIT_TICKS=$((WAIT_TICKS + 1))
+    done
+    [ -s "${PF_PIDFILE}" ] || { kill -TERM "${PF_OUTER}" 2>/dev/null || :; exit 1; }
+    PF_INNER="$(cat "${PF_PIDFILE}")"
+    kill -TERM "${PF_INNER}" 2>/dev/null || :
+    PF_RC=0
+    wait "${PF_OUTER}" || PF_RC=$?
+    [ "${PF_RC}" = '143' ] || exit 1
+    [ ! -e "${PF_DIR}/.git/nvm-self-upgrade.lock" ] || exit 1
+    [ "$(git -C "${PF_DIR}" rev-parse HEAD)" = "${PF_ORIG}" ] || exit 1
+  ) || die 'real SIGTERM during git preflight validation must roll back HEAD and release lock'
+
+  # Real SIGTERM during post-lock git cleanliness recheck must also release the lock
+  PL_PIDFILE="${TEST_ROOT}/pl-sig-pid"
+  rm -f "${PL_PIDFILE}"
+  (
+    NVM_DIR="${PF_DIR}"
+    PL_CALL_FILE="${TEST_ROOT}/pl-check-count"
+    : > "${PL_CALL_FILE}"
+    nvm_has_executable() { [ "${1-}" = 'git' ] || [ "${1-}" = 'curl' ]; }
+    nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${PF_DIR}" ]; }
+    nvm_get_latest() { nvm_echo 'v8.1.0'; }
+    nvm_self_upgrade_git_check_clean() {
+      if [ -s "${PL_CALL_FILE}" ]; then
+        sh -c 'printf "%s\n" "$PPID"' > "${PL_PIDFILE}.tmp" && mv "${PL_PIDFILE}.tmp" "${PL_PIDFILE}"
+        sleep 10 &
+        wait "$!"
+        return 0
+      fi
+      printf '1\n' > "${PL_CALL_FILE}"
+      return 0
+    }
+    nvm() {
+      case "${1-}" in
+        "--version" | "-v") nvm_echo '8.0.0' ;;
+      esac
+    }
+    nvm_self_upgrade
+  ) >/dev/null 2>&1 &
+  PL_OUTER=$!
+  WAIT_TICKS=0
+  while [ ! -s "${PL_PIDFILE}" ] && [ "${WAIT_TICKS}" -lt 50 ]; do
+    sleep 0.1 2>/dev/null || sleep 1
+    WAIT_TICKS=$((WAIT_TICKS + 1))
+  done
+  [ -s "${PL_PIDFILE}" ] || { kill -TERM "${PL_OUTER}" 2>/dev/null || :; die 'post-lock signal test did not reach second git_check_clean'; }
+  PL_INNER="$(cat "${PL_PIDFILE}")"
+  kill -TERM "${PL_INNER}" 2>/dev/null || :
+  PL_RC=0
+  wait "${PL_OUTER}" || PL_RC=$?
+  [ "${PL_RC}" = '143' ] || die "expected exit 143 on post-lock SIGTERM, got '${PL_RC}'"
+  [ ! -e "${PF_DIR}/.git/nvm-self-upgrade.lock" ] || die 'real SIGTERM during post-lock git check left lock dir behind'
+
+  # Post-lock remote revalidation on reload-only path rejects repointing remote to a fork
+  FORK_DIR="${TEST_ROOT}/post-lock-fork"
+  mkdir -p "${FORK_DIR}" || die 'mkdir post-lock-fork failed'
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_PREFIX \
+      GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+      GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM \
+      GIT_TEMPLATE_DIR GIT_ALLOW_PROTOCOL GIT_PROTOCOL_FROM_USER
+    GIT_TEMPLATE_DIR="${PF_TPL}"
+    GIT_CONFIG_GLOBAL='/dev/null'
+    GIT_CONFIG_NOSYSTEM=1
+    GIT_AUTHOR_NAME='nvm-test'
+    GIT_AUTHOR_EMAIL='nvm-test@example.invalid'
+    GIT_COMMITTER_NAME='nvm-test'
+    GIT_COMMITTER_EMAIL='nvm-test@example.invalid'
+    export GIT_TEMPLATE_DIR GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM \
+      GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+    git -C "${FORK_DIR}" init -q || exit 1
+    cat > "${FORK_DIR}/nvm.sh" <<'EOF' || exit 1
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+EOF
+    git -C "${FORK_DIR}" add nvm.sh && git -C "${FORK_DIR}" commit -qm v8.1.0 && git -C "${FORK_DIR}" tag v8.1.0 || exit 1
+    git -C "${FORK_DIR}" checkout -q --detach v8.1.0 || exit 1
+    git -C "${FORK_DIR}" remote add origin 'https://github.com/nvm-sh/nvm.git' || exit 1
+    NVM_DIR="${FORK_DIR}"
+    nvm_has_executable() { [ "${1-}" = 'git' ] || [ "${1-}" = 'curl' ]; }
+    nvm_get_latest() {
+      git -C "${FORK_DIR}" remote set-url origin 'https://github.com/some-fork/nvm.git'
+      nvm_echo 'v8.1.0'
+    }
+    nvm() {
+      case "${1-}" in
+        "--version" | "-v") nvm_echo '8.0.0' ;;
+      esac
+    }
+    try_err nvm_self_upgrade
+    [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+    case "${CAPTURED_STDERR}" in
+      *'no longer points to an official'*) ;;
+      *) exit 1 ;;
+    esac
+    [ ! -e "${FORK_DIR}/.git/nvm-self-upgrade.lock" ] || exit 1
+  ) || die 'post-lock remote revalidation must reject fork URL on reload-only path'
+fi
+
+# Unhandled child signal (e.g. SIGKILL -> 137) still rolls back partial replacement and removes lock
+KILL_DIR="${TEST_ROOT}/sigkill-step"
+mkdir -p "${KILL_DIR}" || die 'mkdir sigkill-step failed'
+cat > "${KILL_DIR}/nvm.sh" <<'EOF' || die 'write sigkill nvm.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.0.0'
+    ;;
+  esac
+}
+EOF
+printf 'orig-exec\n' > "${KILL_DIR}/nvm-exec" || die 'write orig nvm-exec failed'
+(
+  NVM_DIR="${KILL_DIR}"
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_get_latest() { nvm_echo 'v8.1.0'; }
+  nvm_self_upgrade_script() {
+    mkdir -p "${3}/bak" || return 1
+    cp -p "${1}/nvm-exec" "${3}/bak/nvm-exec" || return 1
+    cp -p "${1}/nvm.sh" "${3}/bak/nvm.sh" || return 1
+    : > "${3}/replaced" || return 1
+    printf 'partial-new-exec\n' > "${1}/nvm-exec" || return 1
+    # Simulate SIGKILL (137): child died without running its own cleanup or removing lock
+    return 137
+  }
+  nvm() {
+    case "${1-}" in
+      "--version" | "-v") nvm_echo '8.0.0' ;;
+    esac
+  }
+  KILL_RC=0
+  nvm_self_upgrade >/dev/null 2>&1 || KILL_RC=$?
+  [ "${KILL_RC}" = '137' ] || exit 1
+  [ "$(cat "${KILL_DIR}/nvm-exec")" = 'orig-exec' ] || exit 1
+  [ ! -e "${KILL_DIR}/.nvm-self-upgrade.lock" ] || exit 1
+) || die 'unhandled SIGKILL (137) in upgrade step must still roll back and release lock'
+
+# Live reload failure must NOT downgrade a newer loaded shell to an older disk backup
+RB_NO_DOWN_DIR="${TEST_ROOT}/rb-no-downgrade"
+RB_PASS_MARKER="${TEST_ROOT}/rb-no-down.pass"
+mkdir -p "${RB_NO_DOWN_DIR}" || die 'mkdir rb-no-downgrade failed'
+cat > "${RB_NO_DOWN_DIR}/nvm.sh" <<'EOF' || die 'write rb-no-down orig nvm.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0'
+    ;;
+  esac
+}
+EOF
+(
+  NVM_DIR="${RB_NO_DOWN_DIR}"
+  nvm_has_executable() { [ "${1-}" = 'curl' ]; }
+  nvm_get_latest() { nvm_echo 'v8.3.0'; }
+  nvm_download() {
+    DL_OUT=''
+    DL_URL=''
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -o) DL_OUT="$2"; shift 2 ;;
+        http*://*) DL_URL="$1"; shift ;;
+        *) shift ;;
+      esac
+    done
+    case "${DL_URL}" in
+      */nvm.sh)
+        cat > "${DL_OUT}" <<EOS
+nvm_echo() { command printf '%s\n' "\$*"; }
+if [ -f "${RB_PASS_MARKER}" ]; then
+  return 1
+fi
+: > "${RB_PASS_MARKER}"
+nvm() {
+  case "\${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.3.0'
+    ;;
+  esac
+}
+EOS
+      ;;
+      */nvm-exec) printf '#!/bin/sh\nexec "$@"\n' > "${DL_OUT}" ;;
+      */bash_completion) printf '# comp\n' > "${DL_OUT}" ;;
+    esac
+    return 0
+  }
+  nvm() {
+    case "${1-}" in
+      "--version" | "-v") nvm_echo '8.2.0' ;;
+    esac
+  }
+  RB_RC=0
+  set +x
+  nvm_self_upgrade >/dev/null 2>"${TEST_ROOT}/rb-nodown.err" || RB_RC=$?
+  [ "${RB_RC}" = '1' ] || exit 1
+  # Disk rolled back to 8.1.0, lock removed, but shell stayed on 8.2.0 (NOT downgraded to 8.1.0)
+  [ "$(nvm_self_upgrade_disk_version "${RB_NO_DOWN_DIR}/nvm.sh")" = '8.1.0' ] || exit 1
+  [ "$(nvm --version)" = '8.2.0' ] || exit 1
+  [ ! -e "${RB_NO_DOWN_DIR}/.nvm-self-upgrade.lock" ] || exit 1
+  case "$(cat "${TEST_ROOT}/rb-nodown.err")" in
+    *'skipped reloading older disk backup (v8.1.0) over previously loaded nvm (v8.2.0)'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'failed live reload rollback must not downgrade a newer loaded shell to an older disk backup'

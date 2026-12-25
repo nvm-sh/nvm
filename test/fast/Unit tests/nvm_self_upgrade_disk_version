@@ -1,0 +1,52 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+REPO_ROOT="$(cd ../../.. && pwd)"
+REAL_VER="$(nvm --version)"
+DISK_REAL="$(nvm_self_upgrade_disk_version "${REPO_ROOT}/nvm.sh")" \
+  || die 'failed to parse version from real nvm.sh'
+[ "${DISK_REAL}" = "${REAL_VER}" ] \
+  || die "expected '${REAL_VER}', got '${DISK_REAL}'"
+
+# Preserves full prerelease literal and handles relative path containing '='
+mkdir -p "${TEST_ROOT}/install=local" || die 'failed to create dir'
+cat > "${TEST_ROOT}/install=local/nvm.sh" <<'EOF'
+nvm() {
+  case "${1-}" in
+    "--version" | "-v")
+      nvm_echo '8.1.0-rc.1'
+    ;;
+  esac
+}
+EOF
+REL_VER="$(cd "${TEST_ROOT}" && nvm_self_upgrade_disk_version 'install=local/nvm.sh')" \
+  || die 'failed to parse version from relative path containing ='
+[ "${REL_VER}" = '8.1.0-rc.1' ] \
+  || die "expected full literal '8.1.0-rc.1', got '${REL_VER}'"
+
+! nvm_self_upgrade_disk_version "${TEST_ROOT}/missing.sh" >/dev/null 2>&1 \
+  || die 'missing file should return non-zero'
+
+printf '# no version case arm\n' > "${TEST_ROOT}/empty.sh" || die 'failed to write empty.sh'
+! nvm_self_upgrade_disk_version "${TEST_ROOT}/empty.sh" >/dev/null 2>&1 \
+  || die 'file lacking --version block should return non-zero'
+
+# Symlinked nvm.sh must be rejected without following the link
+ln -s "${TEST_ROOT}/install=local/nvm.sh" "${TEST_ROOT}/link.sh" || die 'failed to create symlink'
+! nvm_self_upgrade_disk_version "${TEST_ROOT}/link.sh" >/dev/null 2>&1 \
+  || die 'symlinked file must return non-zero'

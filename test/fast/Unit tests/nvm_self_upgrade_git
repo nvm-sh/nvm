@@ -1,0 +1,216 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_PREFIX \
+  GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+  GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM \
+  GIT_TEMPLATE_DIR GIT_ALLOW_PROTOCOL GIT_PROTOCOL_FROM_USER
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+\. ../../common.sh
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+mkdir -p "${TEST_ROOT}/empty-tpl" "${TEST_ROOT}/seed" || die 'mkdir failed'
+GIT_TEMPLATE_DIR="${TEST_ROOT}/empty-tpl"
+GIT_CONFIG_GLOBAL='/dev/null'
+GIT_CONFIG_NOSYSTEM=1
+GIT_AUTHOR_NAME='nvm-test'
+GIT_AUTHOR_EMAIL='nvm-test@example.invalid'
+GIT_COMMITTER_NAME='nvm-test'
+GIT_COMMITTER_EMAIL='nvm-test@example.invalid'
+export GIT_TEMPLATE_DIR GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM \
+  GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+
+git init -q --bare "${TEST_ROOT}/up.git" || die 'bare init failed'
+(
+  cd "${TEST_ROOT}/seed" || exit 1
+  git init -q && printf 'v1\n' > f && git add f && git commit -qm v1 && git tag -a v8.0.0 -m v8.0.0 || exit 1
+  git remote add origin "${TEST_ROOT}/up.git" && git push -q origin HEAD --tags
+) || die 'seed v8.0.0 push failed'
+
+# Clone BEFORE publishing v8.1.0 so client genuinely lacks v8.1.0 locally
+git clone -q "file://${TEST_ROOT}/up.git" "${TEST_ROOT}/client" || die 'clone failed'
+(cd "${TEST_ROOT}/client" && git checkout -q --detach v8.0.0) || die 'detach failed'
+ORIG_HEAD="$(cd "${TEST_ROOT}/client" && git rev-parse HEAD)"
+
+(
+  cd "${TEST_ROOT}/seed" || exit 1
+  printf 'v2\n' > f && git add f && git commit -qm v2 && git tag -a v8.1.0 -m v8.1.0 || exit 1
+  git push -q origin HEAD --tags
+) || die 'seed v8.1.0 push failed'
+! (cd "${TEST_ROOT}/client" && git rev-parse --verify --quiet refs/tags/v8.1.0 >/dev/null 2>&1) \
+  || die 'client should not have v8.1.0 locally before fetch'
+
+# Rejects when remote URL was repointed to an untrusted local URL before fetch (stays offline)
+git init -q --bare "${TEST_ROOT}/untrusted.git" || die 'untrusted bare init failed'
+(cd "${TEST_ROOT}/client" && git remote set-url origin "file://${TEST_ROOT}/untrusted.git") || die 'set-url failed'
+try_err nvm_self_upgrade_git "${TEST_ROOT}/client" origin v8.1.0 '' "${ORIG_HEAD}"
+[ "${CAPTURED_EXIT_CODE}" = '1' ] || die 'unofficial remote URL must be rejected'
+case "${CAPTURED_STDERR}" in
+  *'no longer points to an official'*) ;;
+  *) die "expected official-URL error, got: ${CAPTURED_STDERR}" ;;
+esac
+
+# Upgrades cleanly once remote points to approved URL
+(cd "${TEST_ROOT}/client" && git remote set-url origin "file://${TEST_ROOT}/up.git") || die 'restore url failed'
+(
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${TEST_ROOT}/up.git" ]; }
+  nvm_self_upgrade_git "${TEST_ROOT}/client" origin v8.1.0 '' "${ORIG_HEAD}"
+) || die 'nvm_self_upgrade_git failed on valid upgrade'
+[ "$(cat "${TEST_ROOT}/client/f")" = 'v2' ] || die 'nvm_self_upgrade_git did not check out v8.1.0'
+
+# Signal exit (>128) during shallow fetch aborts immediately without starting a second full fetch
+SHALLOW_DIR="${TEST_ROOT}/shallow-sig"
+git clone -q --depth=1 "file://${TEST_ROOT}/up.git" "${SHALLOW_DIR}" || die 'shallow clone failed'
+(cd "${SHALLOW_DIR}" && git checkout -q --detach v8.1.0 && git tag -d v8.1.0 >/dev/null) \
+  || die 'shallow detach or tag removal failed'
+SHALLOW_HEAD="$(cd "${SHALLOW_DIR}" && git rev-parse HEAD)"
+FETCH_COUNT_FILE="${TEST_ROOT}/shallow-fetch-count"
+: > "${FETCH_COUNT_FILE}" || die 'init fetch count failed'
+SHALLOW_LOCK="${SHALLOW_DIR}/.git/nvm-self-upgrade.lock"
+mkdir -m 700 "${SHALLOW_LOCK}" || die 'mkdir shallow lock failed'
+SIG_RC=0
+(
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${TEST_ROOT}/up.git" ]; }
+  nvm_self_upgrade_git_check_clean() { return 0; }
+  nvm_self_upgrade_git_cmd() {
+    case " $* " in
+      *' rev-parse --verify --quiet refs/tags/'*)
+        return 1
+      ;;
+      *' fetch '*)
+        printf '1\n' >> "${FETCH_COUNT_FILE}"
+        return 130
+      ;;
+      *' rev-parse '*)
+        printf '%s\n' "${SHALLOW_HEAD}"
+        return 0
+      ;;
+      *' ls-remote '*)
+        printf 'file://%s/up.git\n' "${TEST_ROOT}"
+        return 0
+      ;;
+    esac
+    return 0
+  }
+  nvm_self_upgrade_git "${SHALLOW_DIR}" origin v8.1.0 "${SHALLOW_LOCK}" "${SHALLOW_HEAD}"
+) || SIG_RC=$?
+[ "${SIG_RC}" = '130' ] || die "expected signal exit 130 from shallow fetch, got '${SIG_RC}'"
+FETCH_CALLS="$(wc -l < "${FETCH_COUNT_FILE}" | tr -d '[:space:]')"
+[ "${FETCH_CALLS}" = '1' ] \
+  || die "expected exactly 1 fetch attempt when interrupted by signal, got '${FETCH_CALLS}'"
+[ ! -e "${SHALLOW_LOCK}" ] \
+  || die 'signal abort during git fetch left lock directory behind'
+
+# A local branch named after the target's full commit OID must not hijack detached checkout
+OID_BR_DIR="${TEST_ROOT}/oid-branch-client"
+git clone -q "file://${TEST_ROOT}/up.git" "${OID_BR_DIR}" || die 'oid-branch clone failed'
+(cd "${OID_BR_DIR}" && git checkout -q --detach v8.0.0) || die 'oid-branch detach failed'
+OID_ORIG="$(cd "${OID_BR_DIR}" && git rev-parse HEAD)" || die 'oid-branch orig rev-parse failed'
+OID_TGT="$(cd "${OID_BR_DIR}" && git rev-parse 'refs/tags/v8.1.0^{commit}')" || die 'oid-branch tgt rev-parse failed'
+(cd "${OID_BR_DIR}" && git config advice.objectNameWarning false && git branch "${OID_TGT}" "${OID_ORIG}" 2>/dev/null) || die 'oid-branch create failed'
+(
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${TEST_ROOT}/up.git" ]; }
+  nvm_self_upgrade_git "${OID_BR_DIR}" origin v8.1.0 '' "${OID_ORIG}" 2>/dev/null
+) || die 'nvm_self_upgrade_git failed when a branch is named after the target OID'
+! (cd "${OID_BR_DIR}" && git symbolic-ref -q HEAD >/dev/null 2>&1) \
+  || die 'checkout attached to OID-named branch instead of detached commit!'
+[ "$(cd "${OID_BR_DIR}" && git rev-parse HEAD)" = "${OID_TGT}" ] \
+  || die 'checkout did not land on target release commit!'
+
+# Real SIGTERM delivered to nvm_self_upgrade_git subshell must release lock (including in mksh)
+REAL_SIG_LOCK="${SHALLOW_DIR}/.git/nvm-self-upgrade-sigterm.lock"
+REAL_SIG_PIDFILE="${TEST_ROOT}/git-sig-pid"
+mkdir -m 700 "${REAL_SIG_LOCK}" || die 'mkdir real sig lock failed'
+rm -f "${REAL_SIG_PIDFILE}"
+(
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${TEST_ROOT}/up.git" ]; }
+  nvm_self_upgrade_git_check_clean() { return 0; }
+  nvm_self_upgrade_git_cmd() {
+    case " $* " in
+      *' fetch '*)
+        sh -c 'printf "%s\n" "$PPID"' > "${REAL_SIG_PIDFILE}.tmp" \
+          && mv "${REAL_SIG_PIDFILE}.tmp" "${REAL_SIG_PIDFILE}"
+        sleep 10 &
+        wait "$!"
+        return 0
+      ;;
+      *' rev-parse '*)
+        printf '%s\n' "${SHALLOW_HEAD}"
+        return 0
+      ;;
+      *' ls-remote '*)
+        printf 'file://%s/up.git\n' "${TEST_ROOT}"
+        return 0
+      ;;
+    esac
+    return 0
+  }
+  nvm_self_upgrade_git "${SHALLOW_DIR}" origin v8.1.0 "${REAL_SIG_LOCK}" "${SHALLOW_HEAD}"
+) >/dev/null 2>&1 &
+REAL_SIG_OUTER=$!
+WAIT_TICKS=0
+while [ ! -s "${REAL_SIG_PIDFILE}" ] && [ "${WAIT_TICKS}" -lt 50 ]; do
+  sleep 0.1 2>/dev/null || sleep 1
+  WAIT_TICKS=$((WAIT_TICKS + 1))
+done
+[ -s "${REAL_SIG_PIDFILE}" ] || { kill -TERM "${REAL_SIG_OUTER}" 2>/dev/null || :; die 'git signal test did not reach fetch'; }
+REAL_SIG_INNER="$(cat "${REAL_SIG_PIDFILE}")"
+kill -TERM "${REAL_SIG_INNER}" 2>/dev/null || :
+REAL_SIG_RC=0
+wait "${REAL_SIG_OUTER}" || REAL_SIG_RC=$?
+[ "${REAL_SIG_RC}" = '143' ] || die "expected exit 143 on real SIGTERM, got '${REAL_SIG_RC}'"
+[ ! -e "${REAL_SIG_LOCK}" ] || die 'real SIGTERM during nvm_self_upgrade_git left lock directory behind'
+
+# Leading-dash remote name must be rejected with specific diagnostic before ls-remote/fetch
+try_err nvm_self_upgrade_git "${TEST_ROOT}/client" '--upload-pack=false' v8.1.0 '' ''
+[ "${CAPTURED_EXIT_CODE}" = '1' ] || die 'leading-dash remote name must fail in nvm_self_upgrade_git'
+case "${CAPTURED_STDERR}" in
+  *'invalid git remote name'*) ;;
+  *) die "expected invalid remote name diagnostic, got: ${CAPTURED_STDERR}" ;;
+esac
+
+# Conflicting existing local tag must not be overwritten (even with remote.origin.fetch=+refs/tags/*:refs/tags/* or Git < 2.20)
+TAG_CONF_DIR="${TEST_ROOT}/tag-conflict-client"
+git clone -q "file://${TEST_ROOT}/up.git" "${TAG_CONF_DIR}" || die 'tag-conflict clone failed'
+(cd "${TAG_CONF_DIR}" && git checkout -q --detach v8.0.0 && git tag -f v8.1.0 HEAD && git config --add remote.origin.fetch '+refs/tags/*:refs/tags/*') || die 'tag-conflict setup failed'
+TAG_CONF_ORIG="$(cd "${TAG_CONF_DIR}" && git rev-parse HEAD)" || die 'tag-conflict orig rev-parse failed'
+(
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${TEST_ROOT}/up.git" ]; }
+  try_err nvm_self_upgrade_git "${TAG_CONF_DIR}" origin v8.1.0 '' "${TAG_CONF_ORIG}"
+  [ "${CAPTURED_EXIT_CODE}" = '1' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'local tag "v8.1.0"'*'differs from remote'*) ;;
+    *) exit 1 ;;
+  esac
+) || die 'conflicting existing local tag must abort with diagnostic'
+[ "$(cd "${TAG_CONF_DIR}" && git rev-parse 'refs/tags/v8.1.0^{commit}')" = "${TAG_CONF_ORIG}" ] \
+  || die 'existing conflicting local tag v8.1.0 was overwritten!'
+
+# Shallow repo with existing target tag must not truncate existing history depth on fetch
+SHALLOW_DEPTH_DIR="${TEST_ROOT}/shallow-keep-depth"
+git clone -q --depth=2 "file://${TEST_ROOT}/up.git" "${SHALLOW_DEPTH_DIR}" || die 'shallow depth=2 clone failed'
+(cd "${SHALLOW_DEPTH_DIR}" && git checkout -q --detach v8.0.0) || die 'shallow depth=2 detach failed'
+DEPTH_BEFORE="$(cd "${SHALLOW_DEPTH_DIR}" && git rev-list --count v8.1.0)"
+[ "${DEPTH_BEFORE}" -eq 2 ] || die "expected initial shallow depth 2, got '${DEPTH_BEFORE}'"
+DEPTH_ORIG="$(cd "${SHALLOW_DEPTH_DIR}" && git rev-parse HEAD)"
+(
+  nvm_self_upgrade_is_official_git_url() { [ "${1-}" = "file://${TEST_ROOT}/up.git" ]; }
+  nvm_self_upgrade_git "${SHALLOW_DEPTH_DIR}" origin v8.1.0 '' "${DEPTH_ORIG}"
+) || die 'shallow upgrade with existing local tag failed'
+DEPTH_AFTER="$(cd "${SHALLOW_DEPTH_DIR}" && git rev-list --count HEAD)"
+[ "${DEPTH_AFTER}" -eq 2 ] || die "shallow history was truncated from 2 to '${DEPTH_AFTER}'"

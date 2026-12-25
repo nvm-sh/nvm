@@ -5600,6 +5600,1204 @@ EOF_CANDIDATES
   return 3
 }
 
+nvm_is_valid_self_upgrade_tag() {
+  local NVM_TAG
+  NVM_TAG="${1-}"
+  case "${NVM_TAG}" in
+    v[0123456789]*.[0123456789]*.[0123456789]*)
+      local NVM_REST
+      NVM_REST="${NVM_TAG#v}"
+      local NVM_MAJOR
+      NVM_MAJOR="${NVM_REST%%.*}"
+      NVM_REST="${NVM_REST#*.}"
+      local NVM_MINOR
+      NVM_MINOR="${NVM_REST%%.*}"
+      local NVM_PATCH
+      NVM_PATCH="${NVM_REST#*.}"
+      case "${NVM_MAJOR}" in '' | 0?* | *[!0123456789]*) return 1 ;; esac
+      case "${NVM_MINOR}" in '' | 0?* | *[!0123456789]*) return 1 ;; esac
+      case "${NVM_PATCH}" in '' | 0?* | *[!0123456789]*) return 1 ;; esac
+      return 0
+    ;;
+  esac
+  return 1
+}
+
+nvm_self_upgrade_is_official_git_url() {
+  local NVM_URL
+  NVM_URL="${1-}"
+  NVM_URL="$(nvm_echo "${NVM_URL}x" | LC_ALL=C command awk '
+    NR > 1 { exit 1 }
+    /[^A-Za-z0-9:\/@._-]/ { exit 1 }
+    { print tolower($0) }
+  ')" || return 1
+  NVM_URL="${NVM_URL%x}"
+  NVM_URL="${NVM_URL%/}"
+  case "${NVM_URL}" in
+    'https://github.com/nvm-sh/nvm' \
+    | 'https://github.com/nvm-sh/nvm.git' \
+    | 'https://github.com:443/nvm-sh/nvm' \
+    | 'https://github.com:443/nvm-sh/nvm.git' \
+    | 'ssh://git@github.com/nvm-sh/nvm' \
+    | 'ssh://git@github.com/nvm-sh/nvm.git' \
+    | 'ssh://git@github.com:22/nvm-sh/nvm' \
+    | 'ssh://git@github.com:22/nvm-sh/nvm.git' \
+    | 'ssh://git@ssh.github.com:443/nvm-sh/nvm' \
+    | 'ssh://git@ssh.github.com:443/nvm-sh/nvm.git' \
+    | 'git@github.com:nvm-sh/nvm' \
+    | 'git@github.com:nvm-sh/nvm.git' \
+    | 'https://github.com/creationix/nvm' \
+    | 'https://github.com/creationix/nvm.git' \
+    | 'https://github.com:443/creationix/nvm' \
+    | 'https://github.com:443/creationix/nvm.git' \
+    | 'ssh://git@github.com/creationix/nvm' \
+    | 'ssh://git@github.com/creationix/nvm.git' \
+    | 'ssh://git@github.com:22/creationix/nvm' \
+    | 'ssh://git@github.com:22/creationix/nvm.git' \
+    | 'ssh://git@ssh.github.com:443/creationix/nvm' \
+    | 'ssh://git@ssh.github.com:443/creationix/nvm.git' \
+    | 'git@github.com:creationix/nvm' \
+    | 'git@github.com:creationix/nvm.git')
+      return 0
+    ;;
+  esac
+  return 1
+}
+
+nvm_self_upgrade_disk_version() {
+  local NVM_DISK_FILE
+  NVM_DISK_FILE="${1-}"
+  [ ! -L "${NVM_DISK_FILE}" ] && [ -f "${NVM_DISK_FILE}" ] || return 1
+  command awk '
+    /("--version"|'\''--version'\'')[ \t]*\|[ \t]*("-v"|'\''-v'\'')\)/ ||
+    /("-v"|'\''-v'\'')[ \t]*\|[ \t]*("--version"|'\''--version'\'')\)/ {
+      found = 1
+      next
+    }
+    found && /^[ \t]*nvm_echo[ \t]+/ {
+      s = $0
+      sub(/^[ \t]*nvm_echo[ \t]+/, "", s)
+      sub(/[ \t]*$/, "", s)
+      if ((substr(s, 1, 1) == "'\''" && substr(s, length(s), 1) == "'\''") ||
+          (substr(s, 1, 1) == "\"" && substr(s, length(s), 1) == "\"")) {
+        s = substr(s, 2, length(s) - 2)
+      }
+      print s
+      printed = 1
+      exit 0
+    }
+    found && /;;/ { exit 1 }
+    END { if (!printed) exit 1 }
+  ' < "${NVM_DISK_FILE}"
+}
+
+nvm_self_upgrade_git_cmd() {
+  local NVM_UPGRADE_DIR
+  NVM_UPGRADE_DIR="${1-}"
+  shift
+  (
+    unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_PREFIX GIT_CONFIG
+    case "${NVM_UPGRADE_DIR}" in
+      /*) ;;
+      *) NVM_UPGRADE_DIR="./${NVM_UPGRADE_DIR}" ;;
+    esac
+    if nvm_is_zsh; then
+      nvm_cd -q -P "${NVM_UPGRADE_DIR}" >/dev/null 2>&1 || exit 1
+    else
+      nvm_cd -P "${NVM_UPGRADE_DIR}" >/dev/null 2>&1 || exit 1
+    fi
+    command git --no-replace-objects --git-dir=.git --work-tree=. "$@"
+  )
+}
+
+nvm_self_upgrade_find_remote() {
+  local NVM_UPGRADE_DIR
+  NVM_UPGRADE_DIR="${1-}"
+  local NVM_ORIGIN_URL
+  if nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" config --get remote.origin.url >/dev/null 2>&1; then
+    NVM_ORIGIN_URL="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" ls-remote --get-url -- origin 2>/dev/null || :)"
+    if nvm_self_upgrade_is_official_git_url "${NVM_ORIGIN_URL}"; then
+      nvm_echo 'origin'
+      return 0
+    fi
+  fi
+  local NVM_REMOTES
+  NVM_REMOTES="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" remote 2>/dev/null)" || return 1
+  local NVM_REMOTE
+  local NVM_URL
+  while IFS= read -r NVM_REMOTE; do
+    case "${NVM_REMOTE}" in
+      '' | -*) continue ;;
+    esac
+    if nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" config --get "remote.${NVM_REMOTE}.url" >/dev/null 2>&1; then
+      NVM_URL="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" ls-remote --get-url -- "${NVM_REMOTE}" 2>/dev/null || :)"
+      if nvm_self_upgrade_is_official_git_url "${NVM_URL}"; then
+        nvm_echo "${NVM_REMOTE}"
+        return 0
+      fi
+    fi
+  done <<EOF
+${NVM_REMOTES}
+EOF
+  return 1
+}
+
+nvm_self_upgrade_latest_git_tag() {
+  local NVM_UPGRADE_DIR
+  NVM_UPGRADE_DIR="${1-}"
+  local NVM_REMOTE_NAME
+  NVM_REMOTE_NAME="${2-origin}"
+  case "${NVM_REMOTE_NAME}" in
+    '' | -*) return 1 ;;
+  esac
+  local NVM_RAW_TAGS
+  local NVM_LS_RC
+  NVM_LS_RC=0
+  NVM_RAW_TAGS="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" ls-remote --tags -- "${NVM_REMOTE_NAME}" 'refs/tags/v*' 2>/dev/null)" || NVM_LS_RC=$?
+  if [ "${NVM_LS_RC}" -gt 128 ]; then
+    return "${NVM_LS_RC}"
+  elif [ "${NVM_LS_RC}" -ne 0 ]; then
+    return 1
+  fi
+  local NVM_TAGS
+  NVM_TAGS="$(nvm_echo "${NVM_RAW_TAGS}" | command awk '$2 !~ /\^\{\}$/ { sub(/^refs\/tags\//, "", $2); print $2 }')"
+  local NVM_LATEST
+  NVM_LATEST=''
+  local NVM_TAG
+  while IFS= read -r NVM_TAG; do
+    if nvm_is_valid_self_upgrade_tag "${NVM_TAG}"; then
+      if [ -z "${NVM_LATEST}" ] || nvm_version_greater "${NVM_TAG}" "${NVM_LATEST}"; then
+        NVM_LATEST="${NVM_TAG}"
+      fi
+    fi
+  done <<EOF
+${NVM_TAGS}
+EOF
+  [ -n "${NVM_LATEST}" ] || return 1
+  nvm_echo "${NVM_LATEST}"
+}
+
+nvm_self_upgrade_git_check_clean() {
+  local NVM_UPGRADE_DIR
+  NVM_UPGRADE_DIR="${1-}"
+  local NVM_BRANCH
+  if NVM_BRANCH="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" symbolic-ref -q HEAD 2>/dev/null)"; then
+    nvm_err "Cannot self-upgrade: \"${NVM_UPGRADE_DIR}\" is on branch \"${NVM_BRANCH#refs/heads/}\". Check out a release tag or upgrade manually with git."
+    return 1
+  fi
+  local NVM_HEAD_TAGS
+  if ! NVM_HEAD_TAGS="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" -c column.ui=never -c column.tag=never tag --list --points-at HEAD 2>/dev/null)"; then
+    nvm_err "Failed to check release tags at HEAD in \"${NVM_UPGRADE_DIR}\"."
+    return 1
+  fi
+  local NVM_HEAD_ON_RELEASE_TAG
+  NVM_HEAD_ON_RELEASE_TAG=0
+  local NVM_HEAD_TAG
+  while IFS= read -r NVM_HEAD_TAG; do
+    if nvm_is_valid_self_upgrade_tag "${NVM_HEAD_TAG}"; then
+      NVM_HEAD_ON_RELEASE_TAG=1
+      break
+    fi
+  done <<EOF
+${NVM_HEAD_TAGS}
+EOF
+  if [ "${NVM_HEAD_ON_RELEASE_TAG}" -ne 1 ]; then
+    nvm_err "Cannot self-upgrade: HEAD in \"${NVM_UPGRADE_DIR}\" is not at a release tag. Check out a release tag or upgrade manually with git."
+    return 1
+  fi
+  local NVM_GIT_OP
+  for NVM_GIT_OP in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_START sequencer; do
+    if [ -e "${NVM_UPGRADE_DIR}/.git/${NVM_GIT_OP}" ]; then
+      nvm_err "Cannot self-upgrade: a git operation is in progress in \"${NVM_UPGRADE_DIR}\"."
+      return 1
+    fi
+  done
+  local NVM_GIT_STATUS
+  if ! NVM_GIT_STATUS="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" status --porcelain --untracked-files=no --ignore-submodules=untracked 2>/dev/null)"; then
+    nvm_err "Failed to check git status in \"${NVM_UPGRADE_DIR}\"."
+    return 1
+  fi
+  if [ -n "${NVM_GIT_STATUS}" ]; then
+    nvm_err "Local changes detected in \"${NVM_UPGRADE_DIR}\"; commit, stash, or discard them before running \`nvm self-upgrade\`."
+    return 1
+  fi
+  return 0
+}
+
+nvm_self_upgrade_restore_files() {
+  if [ "$#" -lt 2 ]; then
+    return 1
+  fi
+  local NVM_UPGRADE_DIR
+  NVM_UPGRADE_DIR="${1-}"
+  local NVM_LOCK_DIR
+  NVM_LOCK_DIR="${2-}"
+  shift 2
+  if [ -z "${NVM_UPGRADE_DIR}" ] || [ -L "${NVM_UPGRADE_DIR}" ] || [ ! -d "${NVM_UPGRADE_DIR}" ] \
+    || [ -z "${NVM_LOCK_DIR}" ] || [ -L "${NVM_LOCK_DIR}" ] \
+    || [ -L "${NVM_LOCK_DIR}/bak" ] || [ ! -d "${NVM_LOCK_DIR}/bak" ]; then
+    return 1
+  fi
+  [ "$#" -gt 0 ] || return 0
+  local NVM_RB_FAILED
+  NVM_RB_FAILED=0
+  local NVM_RESTORE
+  local NVM_RB_TMP
+  for NVM_RESTORE in "$@"; do
+    if [ -f "${NVM_LOCK_DIR}/bak/${NVM_RESTORE}" ]; then
+      NVM_RB_TMP="${NVM_LOCK_DIR}/.restore.${NVM_RESTORE}"
+      if [ -L "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" ] || { [ -e "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" ] && [ ! -f "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" ]; }; then
+        NVM_RB_FAILED=1
+      elif ! command cp -p "${NVM_LOCK_DIR}/bak/${NVM_RESTORE}" "${NVM_RB_TMP}" 2>/dev/null \
+        || ! command mv -f "${NVM_RB_TMP}" "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" 2>/dev/null \
+        || [ -L "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" ] || [ -d "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" ] || [ ! -f "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" ]; then
+        command rm -f "${NVM_RB_TMP}" 2>/dev/null || :
+        NVM_RB_FAILED=1
+      fi
+    elif [ -L "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" ] || { [ -e "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" ] && [ ! -f "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" ]; }; then
+      NVM_RB_FAILED=1
+    elif ! command rm -f "${NVM_UPGRADE_DIR}/${NVM_RESTORE}" 2>/dev/null; then
+      NVM_RB_FAILED=1
+    fi
+  done
+  return "${NVM_RB_FAILED}"
+}
+
+nvm_self_upgrade_release_lock() {
+  if nvm_is_zsh; then
+    setopt local_options no_err_return
+  fi
+  local NVM_UPGRADE_DIR
+  NVM_UPGRADE_DIR="${1-}"
+  local NVM_LOCK_DIR
+  NVM_LOCK_DIR="${2-}"
+  local NVM_DO_ROLLBACK
+  NVM_DO_ROLLBACK="${3-0}"
+  local NVM_DO_RELOAD_SHELL
+  NVM_DO_RELOAD_SHELL="${4-0}"
+  local NVM_KEEP_LOCK
+  NVM_KEEP_LOCK=0
+  local NVM_LOCK_RM_FAILED
+  NVM_LOCK_RM_FAILED=0
+  if [ -n "${NVM_LOCK_DIR}" ]; then
+    if [ -f "${NVM_LOCK_DIR}/stage" ] && [ ! -L "${NVM_LOCK_DIR}/stage" ]; then
+      local NVM_STALE_STAGE
+      NVM_STALE_STAGE="$(command cat "${NVM_LOCK_DIR}/stage" 2>/dev/null || :)"
+      case "${NVM_STALE_STAGE}" in
+        "${NVM_UPGRADE_DIR}/.nvm-self-upgrade.lock" \
+        | "${NVM_UPGRADE_DIR}/.nvm-self-upgrade.lock/"* \
+        | "${NVM_UPGRADE_DIR}/.nvm-self-upgrade."*/*)
+          ;;
+        "${NVM_UPGRADE_DIR}/.nvm-self-upgrade."*)
+          if [ -n "${NVM_UPGRADE_DIR}" ] && [ ! -L "${NVM_STALE_STAGE}" ] && [ -d "${NVM_STALE_STAGE}" ]; then
+            command rm -rf "${NVM_STALE_STAGE}" 2>/dev/null || :
+          fi
+        ;;
+      esac
+    fi
+    if [ -e "${NVM_LOCK_DIR}/rollback.failed" ]; then
+      NVM_KEEP_LOCK=1
+    elif [ "${NVM_DO_ROLLBACK}" = '1' ] && [ -e "${NVM_LOCK_DIR}/replaced" ] && [ -d "${NVM_LOCK_DIR}/bak" ]; then
+      if nvm_self_upgrade_restore_files "${NVM_UPGRADE_DIR}" "${NVM_LOCK_DIR}" nvm-exec bash_completion nvm.sh; then
+        if [ "${NVM_DO_RELOAD_SHELL}" = '1' ] && [ ! -L "${NVM_UPGRADE_DIR}/nvm.sh" ] && [ -f "${NVM_UPGRADE_DIR}/nvm.sh" ] && [ -r "${NVM_UPGRADE_DIR}/nvm.sh" ]; then
+          local NVM_RB_VALID
+          NVM_RB_VALID="$(
+            unset -f nvm
+            set -- --no-use
+            # shellcheck source=/dev/null
+            \. "${NVM_UPGRADE_DIR}/nvm.sh" >/dev/null 2>&1 || exit 1
+            command printf 'NVM_SELF_UPGRADE_INIT_OK\n'
+          )" || NVM_RB_VALID=''
+          if [ "${NVM_RB_VALID}" = 'NVM_SELF_UPGRADE_INIT_OK' ]; then
+            set -- --no-use
+            # shellcheck source=/dev/null
+            if ! \. "${NVM_UPGRADE_DIR}/nvm.sh" >/dev/null 2>&1; then
+              nvm_err "Warning: restored \"${NVM_UPGRADE_DIR}/nvm.sh\", but reloading it failed; start a new shell or re-source \"${NVM_UPGRADE_DIR}/nvm.sh\"."
+            fi
+            set --
+          else
+            nvm_err "Warning: restored \"${NVM_UPGRADE_DIR}/nvm.sh\", but it failed validation; start a new shell or inspect \"${NVM_UPGRADE_DIR}/nvm.sh\"."
+          fi
+        fi
+      else
+        NVM_KEEP_LOCK=1
+        (umask 077 && : >| "${NVM_LOCK_DIR}/rollback.failed") 2>/dev/null || :
+        nvm_err "Failed to roll back all files; original backups were retained in \"${NVM_LOCK_DIR}/bak\"."
+      fi
+    elif [ "${NVM_DO_ROLLBACK}" = '1' ] && [ -f "${NVM_LOCK_DIR}/git.orig_head" ] && [ -f "${NVM_LOCK_DIR}/git.target_head" ]; then
+      local NVM_GIT_ORIG
+      NVM_GIT_ORIG="$(command cat "${NVM_LOCK_DIR}/git.orig_head" 2>/dev/null || :)"
+      local NVM_GIT_TGT
+      NVM_GIT_TGT="$(command cat "${NVM_LOCK_DIR}/git.target_head" 2>/dev/null || :)"
+      local NVM_GIT_CUR
+      NVM_GIT_CUR="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify HEAD 2>/dev/null || :)"
+      if [ -n "${NVM_GIT_ORIG}" ] && [ -n "${NVM_GIT_TGT}" ] && [ "${NVM_GIT_CUR}" = "${NVM_GIT_TGT}" ]; then
+        if nvm_self_upgrade_git_check_clean "${NVM_UPGRADE_DIR}" >/dev/null 2>&1; then
+          NVM_GIT_CUR="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify HEAD 2>/dev/null || :)"
+          if [ "${NVM_GIT_CUR}" != "${NVM_GIT_TGT}" ]; then
+            nvm_err "Warning: HEAD in \"${NVM_UPGRADE_DIR}\" changed before rollback; skipping automatic rollback."
+          else
+            local NVM_RB_CO_RC
+            NVM_RB_CO_RC=0
+            nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" -c advice.detachedHead=false checkout --detach --quiet --no-overwrite-ignore "${NVM_GIT_ORIG}^{commit}" 2>/dev/null || NVM_RB_CO_RC=$?
+            local NVM_RB_HEAD
+            NVM_RB_HEAD="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify HEAD 2>/dev/null || :)"
+            if [ "${NVM_RB_HEAD}" = "${NVM_GIT_ORIG}" ]; then
+              if [ "${NVM_DO_RELOAD_SHELL}" = '1' ] && [ ! -L "${NVM_UPGRADE_DIR}/nvm.sh" ] && [ -f "${NVM_UPGRADE_DIR}/nvm.sh" ] && [ -r "${NVM_UPGRADE_DIR}/nvm.sh" ]; then
+                local NVM_GIT_RB_VALID
+                NVM_GIT_RB_VALID="$(
+                  unset -f nvm
+                  set -- --no-use
+                  # shellcheck source=/dev/null
+                  \. "${NVM_UPGRADE_DIR}/nvm.sh" >/dev/null 2>&1 || exit 1
+                  command printf 'NVM_SELF_UPGRADE_INIT_OK\n'
+                )" || NVM_GIT_RB_VALID=''
+                if [ "${NVM_GIT_RB_VALID}" = 'NVM_SELF_UPGRADE_INIT_OK' ]; then
+                  set -- --no-use
+                  # shellcheck source=/dev/null
+                  if ! \. "${NVM_UPGRADE_DIR}/nvm.sh" >/dev/null 2>&1; then
+                    nvm_err "Warning: restored \"${NVM_UPGRADE_DIR}/nvm.sh\", but reloading it failed; start a new shell or re-source \"${NVM_UPGRADE_DIR}/nvm.sh\"."
+                  fi
+                  set --
+                else
+                  nvm_err "Warning: restored \"${NVM_UPGRADE_DIR}/nvm.sh\", but it failed validation; start a new shell or inspect \"${NVM_UPGRADE_DIR}/nvm.sh\"."
+                fi
+              fi
+              if [ "${NVM_RB_CO_RC}" -ne 0 ]; then
+                nvm_err "Warning: restored ${NVM_GIT_ORIG} in \"${NVM_UPGRADE_DIR}\", but git checkout exited with an error (for example from a post-checkout hook)."
+              fi
+            else
+              nvm_err "Warning: failed to roll back \"${NVM_UPGRADE_DIR}\"; inspect the repository and run \`git -C \"${NVM_UPGRADE_DIR}\" checkout \"${NVM_GIT_ORIG}\"\` to recover."
+            fi
+          fi
+        else
+          nvm_err "Warning: local changes prevented automatic rollback in \"${NVM_UPGRADE_DIR}\"; inspect the repository and run \`git -C \"${NVM_UPGRADE_DIR}\" checkout \"${NVM_GIT_ORIG}\"\` to recover."
+        fi
+      elif [ -n "${NVM_GIT_ORIG}" ] && [ "${NVM_GIT_CUR}" = "${NVM_GIT_ORIG}" ] \
+        && ! nvm_self_upgrade_git_check_clean "${NVM_UPGRADE_DIR}" >/dev/null 2>&1; then
+        nvm_err "Warning: git checkout in \"${NVM_UPGRADE_DIR}\" left modified or staged files while HEAD stayed at ${NVM_GIT_ORIG}; inspect the repository and restore a clean working tree before upgrading again."
+      fi
+    fi
+    if [ "${NVM_KEEP_LOCK}" -eq 0 ] && ! command rm -rf "${NVM_LOCK_DIR}" 2>/dev/null; then
+      NVM_LOCK_RM_FAILED=1
+    fi
+  fi
+  if [ "${NVM_LOCK_RM_FAILED}" -ne 0 ]; then
+    nvm_err "Warning: failed to remove upgrade lock directory \"${NVM_LOCK_DIR}\"; remove it manually before running \`nvm self-upgrade\` again."
+    return 1
+  fi
+  return 0
+}
+
+nvm_self_upgrade_git() {
+  local NVM_UPGRADE_DIR
+  NVM_UPGRADE_DIR="${1-}"
+  local NVM_REMOTE_NAME
+  NVM_REMOTE_NAME="${2-}"
+  local NVM_LATEST_VERSION
+  NVM_LATEST_VERSION="${3-}"
+  local NVM_LOCK_DIR
+  NVM_LOCK_DIR="${4-}"
+  local NVM_EXPECTED_HEAD
+  NVM_EXPECTED_HEAD="${5-}"
+
+  # Run fetch and checkout in a subshell so HUP/INT/TERM roll back and remove
+  # the lock cleanly without modifying the caller shell's signal traps.
+  (
+    NVM_SU_GIT_DIR="${NVM_UPGRADE_DIR}"
+    NVM_SU_GIT_LOCK="${NVM_LOCK_DIR}"
+    NVM_SU_GIT_DONE=0
+    NVM_SU_GIT_CLEANED=0
+    nvm_su_git_cleanup() {
+      if [ "${NVM_SU_GIT_CLEANED}" -eq 1 ]; then
+        return 0
+      fi
+      NVM_SU_GIT_CLEANED=1
+      trap '' HUP INT TERM
+      if [ "${NVM_SU_GIT_DONE}" -ne 1 ] && [ "${1-0}" -gt 128 ] && [ -n "${NVM_SU_GIT_DIR}" ] && [ -n "${NVM_SU_GIT_LOCK}" ]; then
+        nvm_self_upgrade_release_lock "${NVM_SU_GIT_DIR}" "${NVM_SU_GIT_LOCK}" 1 0 >/dev/null || :
+      fi
+    }
+    trap 'nvm_su_git_cleanup 129; exit 129' HUP
+    trap 'nvm_su_git_cleanup 130; exit 130' INT
+    trap 'nvm_su_git_cleanup 143; exit 143' TERM
+
+    nvm_self_upgrade_git_check_clean "${NVM_UPGRADE_DIR}" || exit 1
+    NVM_ORIG_HEAD="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify HEAD 2>/dev/null || :)"
+    if [ -z "${NVM_ORIG_HEAD}" ]; then
+      nvm_err "Failed to resolve HEAD in \"${NVM_UPGRADE_DIR}\"."
+      exit 1
+    fi
+    if [ -n "${NVM_EXPECTED_HEAD}" ] && [ "${NVM_ORIG_HEAD}" != "${NVM_EXPECTED_HEAD}" ]; then
+      nvm_err "Cannot self-upgrade: HEAD in \"${NVM_UPGRADE_DIR}\" changed before fetch; aborting."
+      exit 1
+    fi
+    case "${NVM_REMOTE_NAME}" in
+      '' | -*)
+        nvm_err "Cannot self-upgrade: invalid git remote name \"${NVM_REMOTE_NAME}\"."
+        exit 1
+      ;;
+    esac
+    # Revalidate the selected remote's effective URL under the lock right before
+    # fetching, then fetch by remote name so `remote.<name>.proxy` is preserved
+    # and `url.*.insteadOf` is never applied twice.
+    NVM_FETCH_URL="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" ls-remote --get-url -- "${NVM_REMOTE_NAME}" 2>/dev/null || :)"
+    if ! nvm_self_upgrade_is_official_git_url "${NVM_FETCH_URL}"; then
+      nvm_err "Cannot self-upgrade: remote \"${NVM_REMOTE_NAME}\" in \"${NVM_UPGRADE_DIR}\" no longer points to an official nvm-sh/nvm URL."
+      exit 1
+    fi
+
+    NVM_LOCAL_TAG_EXISTS=0
+    NVM_LOCAL_TAG_OID=''
+    NVM_FETCH_REFSPEC="refs/tags/${NVM_LATEST_VERSION}:refs/tags/${NVM_LATEST_VERSION}"
+    if nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify --quiet "refs/tags/${NVM_LATEST_VERSION}" >/dev/null 2>&1; then
+      # Local tag already exists: fetch into FETCH_HEAD only so Git < 2.20
+      # never silently overwrites an existing local tag with a different target.
+      NVM_LOCAL_TAG_EXISTS=1
+      NVM_LOCAL_TAG_OID="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify "refs/tags/${NVM_LATEST_VERSION}^{commit}" 2>/dev/null || :)"
+      NVM_FETCH_REFSPEC="refs/tags/${NVM_LATEST_VERSION}"
+    fi
+    NVM_FETCH_RC=0
+    set -- -c fetch.prune=false -c fetch.pruneTags=false \
+      -c "remote.${NVM_REMOTE_NAME}.prune=false" -c "remote.${NVM_REMOTE_NAME}.pruneTags=false" \
+      fetch --quiet --no-tags
+    if { command git fetch -h 2>&1 || :; } | nvm_grep -Fq -- '--refmap'; then
+      set -- "$@" --refmap=
+    elif [ "${NVM_LOCAL_TAG_EXISTS}" -eq 1 ] \
+      && nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" config --get-all "remote.${NVM_REMOTE_NAME}.fetch" 2>/dev/null \
+        | nvm_grep -Fq -- 'refs/tags/'; then
+      nvm_err "Cannot self-upgrade: remote \"${NVM_REMOTE_NAME}\" fetch refspecs may overwrite local tag \"${NVM_LATEST_VERSION}\" on this git version."
+      exit 1
+    fi
+    if [ -f "${NVM_UPGRADE_DIR}/.git/shallow" ] && [ "${NVM_LOCAL_TAG_EXISTS}" -ne 1 ]; then
+      nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" "$@" --depth=1 -- "${NVM_REMOTE_NAME}" "${NVM_FETCH_REFSPEC}" 2>/dev/null || NVM_FETCH_RC=$?
+      if [ "${NVM_FETCH_RC}" -ne 0 ] && [ "${NVM_FETCH_RC}" -le 128 ]; then
+        NVM_FETCH_RC=0
+        nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" "$@" -- "${NVM_REMOTE_NAME}" "${NVM_FETCH_REFSPEC}" || NVM_FETCH_RC=$?
+      fi
+    else
+      nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" "$@" -- "${NVM_REMOTE_NAME}" "${NVM_FETCH_REFSPEC}" || NVM_FETCH_RC=$?
+    fi
+    if [ "${NVM_FETCH_RC}" -gt 128 ]; then
+      nvm_su_git_cleanup "${NVM_FETCH_RC}"
+      exit "${NVM_FETCH_RC}"
+    fi
+    if [ "${NVM_FETCH_RC}" -ne 0 ]; then
+      nvm_err "Failed to fetch ${NVM_LATEST_VERSION} from remote \"${NVM_REMOTE_NAME}\"."
+      exit 1
+    fi
+    # Re-verify working tree cleanliness first, then compare expected HEAD
+    # immediately before checkout (manual concurrent `git` commands outside
+    # `nvm self-upgrade` cannot be locked, so minimize the check-to-checkout gap).
+    nvm_self_upgrade_git_check_clean "${NVM_UPGRADE_DIR}" || exit 1
+    NVM_CUR_HEAD="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify HEAD 2>/dev/null || :)"
+    if [ "${NVM_CUR_HEAD}" != "${NVM_ORIG_HEAD}" ]; then
+      nvm_err "Cannot self-upgrade: HEAD in \"${NVM_UPGRADE_DIR}\" changed while fetching; aborting."
+      exit 1
+    fi
+    if [ "${NVM_LOCAL_TAG_EXISTS}" -eq 1 ]; then
+      NVM_TARGET_OID="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify "FETCH_HEAD^{commit}" 2>/dev/null || :)"
+      if [ -n "${NVM_TARGET_OID}" ] && [ "${NVM_LOCAL_TAG_OID}" != "${NVM_TARGET_OID}" ]; then
+        nvm_err "Cannot self-upgrade: local tag \"${NVM_LATEST_VERSION}\" in \"${NVM_UPGRADE_DIR}\" differs from remote \"${NVM_REMOTE_NAME}\"."
+        exit 1
+      fi
+    else
+      NVM_TARGET_OID="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify "refs/tags/${NVM_LATEST_VERSION}^{commit}" 2>/dev/null || :)"
+    fi
+    if [ -z "${NVM_TARGET_OID}" ]; then
+      nvm_err "Failed to resolve target commit for ${NVM_LATEST_VERSION} in \"${NVM_UPGRADE_DIR}\"."
+      exit 1
+    fi
+    if [ -n "${NVM_LOCK_DIR}" ]; then
+      if ! (umask 077 && nvm_echo "${NVM_ORIG_HEAD}" >| "${NVM_LOCK_DIR}/git.orig_head" && nvm_echo "${NVM_TARGET_OID}" >| "${NVM_LOCK_DIR}/git.target_head") 2>/dev/null \
+        || [ "$(command cat "${NVM_LOCK_DIR}/git.orig_head" 2>/dev/null || :)" != "${NVM_ORIG_HEAD}" ] \
+        || [ "$(command cat "${NVM_LOCK_DIR}/git.target_head" 2>/dev/null || :)" != "${NVM_TARGET_OID}" ]; then
+        nvm_err "Cannot self-upgrade: failed to record rollback state in \"${NVM_LOCK_DIR}\"."
+        exit 1
+      fi
+    fi
+    NVM_CO_RC=0
+    nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" -c advice.detachedHead=false checkout --detach --quiet --no-overwrite-ignore "${NVM_TARGET_OID}^{commit}" || NVM_CO_RC=$?
+    if [ "${NVM_CO_RC}" -gt 128 ]; then
+      nvm_su_git_cleanup "${NVM_CO_RC}"
+      exit "${NVM_CO_RC}"
+    fi
+    if [ "${NVM_CO_RC}" -ne 0 ]; then
+      NVM_POST_HEAD="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify HEAD 2>/dev/null || :)"
+      if [ -n "${NVM_POST_HEAD}" ] && [ "${NVM_POST_HEAD}" = "${NVM_TARGET_OID}" ]; then
+        nvm_err "Checked out ${NVM_LATEST_VERSION} in \"${NVM_UPGRADE_DIR}\", but git checkout exited with an error (for example from a post-checkout hook); rolling back."
+      else
+        nvm_err "Failed to check out ${NVM_LATEST_VERSION} in \"${NVM_UPGRADE_DIR}\"."
+      fi
+      exit 1
+    fi
+    NVM_CHECKED_HEAD="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify HEAD 2>/dev/null || :)"
+    if [ "${NVM_CHECKED_HEAD}" != "${NVM_TARGET_OID}" ] || ! nvm_self_upgrade_git_check_clean "${NVM_UPGRADE_DIR}" >/dev/null 2>&1; then
+      nvm_err "Checked out ${NVM_LATEST_VERSION} in \"${NVM_UPGRADE_DIR}\", but the repository state changed after checkout (for example from a post-checkout hook); inspect the repository and run \`git -C \"${NVM_UPGRADE_DIR}\" checkout \"${NVM_ORIG_HEAD}\"\` to recover."
+      exit 1
+    fi
+    NVM_SU_GIT_DONE=1
+    exit 0
+  )
+}
+
+nvm_self_upgrade_script() {
+  local NVM_UPGRADE_DIR
+  NVM_UPGRADE_DIR="${1-}"
+  local NVM_LATEST_VERSION
+  NVM_LATEST_VERSION="${2-}"
+  local NVM_LOCK_DIR
+  NVM_LOCK_DIR="${3-}"
+  local NVM_EXPECTED_VERSION
+  NVM_EXPECTED_VERSION="${4-}"
+  if [ -z "${NVM_LOCK_DIR}" ] || [ -L "${NVM_LOCK_DIR}" ] || [ ! -d "${NVM_LOCK_DIR}" ]; then
+    nvm_err "Cannot self-upgrade: missing lock directory \"${NVM_LOCK_DIR}\"."
+    return 1
+  fi
+  local NVM_BASE_URL
+  NVM_BASE_URL="https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_LATEST_VERSION}"
+
+  local NVM_FILE
+  for NVM_FILE in nvm.sh nvm-exec bash_completion; do
+    if [ -L "${NVM_UPGRADE_DIR}/${NVM_FILE}" ] || { [ -e "${NVM_UPGRADE_DIR}/${NVM_FILE}" ] && [ ! -f "${NVM_UPGRADE_DIR}/${NVM_FILE}" ]; }; then
+      nvm_err "Cannot self-upgrade: \"${NVM_UPGRADE_DIR}/${NVM_FILE}\" is not a regular file."
+      return 1
+    fi
+  done
+
+  # Run staging, backup, and replacement in a subshell so signal/exit traps
+  # roll back partial moves and clean up temp files without altering caller traps.
+  # Backups remain in `${NVM_LOCK_DIR}/bak` on success so the caller can roll back
+  # if reloading `nvm.sh` fails.
+  (
+    while [ -n "${NVM_AUTH_HEADER:+x}" ]; do
+      if ! (unset NVM_AUTH_HEADER) 2>/dev/null || ! unset NVM_AUTH_HEADER 2>/dev/null; then
+        nvm_err 'Cannot self-upgrade: NVM_AUTH_HEADER is readonly and cannot be cleared before downloading from GitHub.'
+        exit 1
+      fi
+    done
+    # Copy function-local paths into non-local subshell variables because
+    # Bash 3.2 unwinds function locals before running a subshell EXIT trap
+    # when invoked inside a command substitution.
+    NVM_SU_TRAP_DIR="${NVM_UPGRADE_DIR}"
+    NVM_SU_TRAP_LOCK="${NVM_LOCK_DIR}"
+    NVM_SU_EXPECT_VER="${NVM_EXPECTED_VERSION}"
+    NVM_STAGE_DIR=''
+    NVM_MOVED=''
+    NVM_BAK_CREATED=0
+    NVM_INSTALL_DONE=0
+    NVM_SU_SCRIPT_CLEANED=0
+    nvm_su_script_cleanup() {
+      if [ "${NVM_SU_SCRIPT_CLEANED}" -eq 1 ]; then
+        return 0
+      fi
+      NVM_SU_SCRIPT_CLEANED=1
+      local NVM_CLEANUP_RC
+      NVM_CLEANUP_RC="${1-0}"
+      trap '' HUP INT TERM
+      if [ -n "${NVM_STAGE_DIR}" ]; then
+        command rm -rf "${NVM_STAGE_DIR}" 2>/dev/null || :
+      fi
+      if [ "${NVM_INSTALL_DONE}" -ne 1 ] && [ -n "${NVM_SU_TRAP_DIR}" ] && [ -n "${NVM_SU_TRAP_LOCK}" ]; then
+        NVM_RB_FAILED=0
+        if [ -n "${NVM_MOVED}" ]; then
+          set --
+          for NVM_RESTORE in nvm-exec bash_completion nvm.sh; do
+            case " ${NVM_MOVED} " in
+              *" ${NVM_RESTORE} "*)
+                if [ "$#" -eq 0 ]; then
+                  set -- "${NVM_RESTORE}"
+                else
+                  set -- "$@" "${NVM_RESTORE}"
+                fi
+              ;;
+            esac
+          done
+          if [ "$#" -gt 0 ] && ! nvm_self_upgrade_restore_files "${NVM_SU_TRAP_DIR}" "${NVM_SU_TRAP_LOCK}" "$@"; then
+            NVM_RB_FAILED=1
+          fi
+        fi
+        if [ "${NVM_RB_FAILED}" -eq 0 ]; then
+          if [ "${NVM_BAK_CREATED}" -eq 1 ]; then
+            if command rm -f "${NVM_SU_TRAP_LOCK}/replaced" 2>/dev/null; then
+              command rm -rf "${NVM_SU_TRAP_LOCK}/bak" 2>/dev/null || :
+            else
+              NVM_RB_FAILED=1
+              (umask 077 && : >| "${NVM_SU_TRAP_LOCK}/rollback.failed") 2>/dev/null || :
+              nvm_err "Failed to clear rollback marker; original backups were retained in \"${NVM_SU_TRAP_LOCK}/bak\"."
+            fi
+          fi
+          if [ "${NVM_RB_FAILED}" -eq 0 ] && [ "${NVM_CLEANUP_RC}" -gt 128 ]; then
+            command rm -rf "${NVM_SU_TRAP_LOCK}" 2>/dev/null || :
+          fi
+        else
+          (umask 077 && : >| "${NVM_SU_TRAP_LOCK}/rollback.failed") 2>/dev/null || :
+          nvm_err "Failed to roll back all files; original backups were retained in \"${NVM_SU_TRAP_LOCK}/bak\"."
+        fi
+      fi
+    }
+    nvm_su_script_fail() {
+      nvm_su_script_cleanup "${1-1}"
+      exit "${1-1}"
+    }
+    trap 'nvm_su_script_cleanup 129; exit 129' HUP
+    trap 'nvm_su_script_cleanup 130; exit 130' INT
+    trap 'nvm_su_script_cleanup 143; exit 143' TERM
+
+    if nvm_has_executable "mktemp"; then
+      NVM_STAGE_DIR="$(command mktemp -d "${NVM_UPGRADE_DIR}/.nvm-self-upgrade.XXXXXX" 2>/dev/null)" || {
+        nvm_err "Failed to create staging directory in \"${NVM_UPGRADE_DIR}\"."
+        nvm_su_script_fail 1
+      }
+    else
+      NVM_STAGE_CAND="${NVM_UPGRADE_DIR}/.nvm-self-upgrade.$$"
+      command mkdir -m 700 "${NVM_STAGE_CAND}" 2>/dev/null || {
+        nvm_err "Failed to create staging directory in \"${NVM_UPGRADE_DIR}\"."
+        nvm_su_script_fail 1
+      }
+      NVM_STAGE_DIR="${NVM_STAGE_CAND}"
+    fi
+    (umask 077 && nvm_echo "${NVM_STAGE_DIR}" >| "${NVM_LOCK_DIR}/stage") 2>/dev/null || :
+
+    for NVM_FILE in nvm.sh nvm-exec bash_completion; do
+      NVM_DL_RC=0
+      (nvm_download -s -L -o "${NVM_STAGE_DIR}/${NVM_FILE}" "${NVM_BASE_URL}/${NVM_FILE}") || NVM_DL_RC=$?
+      if [ "${NVM_DL_RC}" -gt 128 ]; then
+        nvm_su_script_fail "${NVM_DL_RC}"
+      fi
+      if [ "${NVM_DL_RC}" -ne 0 ] || [ ! -s "${NVM_STAGE_DIR}/${NVM_FILE}" ]; then
+        nvm_err "Failed to download ${NVM_FILE} for ${NVM_LATEST_VERSION}."
+        nvm_su_script_fail 1
+      fi
+    done
+
+    if ! command sh -n "${NVM_STAGE_DIR}/nvm.sh" >/dev/null 2>&1; then
+      nvm_err "Downloaded nvm.sh for ${NVM_LATEST_VERSION} failed syntax validation."
+      nvm_su_script_fail 1
+    fi
+    NVM_STAGED_VER="$(nvm_self_upgrade_disk_version "${NVM_STAGE_DIR}/nvm.sh" 2>/dev/null || :)"
+    if [ "v${NVM_STAGED_VER}" != "${NVM_LATEST_VERSION}" ]; then
+      NVM_STAGED_VER_LABEL='unknown'
+      if [ -n "${NVM_STAGED_VER}" ]; then
+        NVM_STAGED_VER_LABEL="v$(command printf '%s' "${NVM_STAGED_VER}" | LC_ALL=C command tr -c '\040-\176' '?')"
+      fi
+      nvm_err "Downloaded nvm.sh version mismatch (expected ${NVM_LATEST_VERSION}, got ${NVM_STAGED_VER_LABEL})."
+      nvm_su_script_fail 1
+    fi
+    NVM_INIT_RC=0
+    NVM_INIT_OK="$(
+      unset -f nvm
+      set -- --no-use
+      # shellcheck source=/dev/null
+      \. "${NVM_STAGE_DIR}/nvm.sh" >/dev/null 2>&1 || exit 1
+      [ "v$(nvm --version)" = "${NVM_LATEST_VERSION}" ] || exit 1
+      command printf 'NVM_SELF_UPGRADE_INIT_OK\n'
+    )" || NVM_INIT_RC=$?
+    if [ "${NVM_INIT_RC}" -gt 128 ]; then
+      nvm_su_script_fail "${NVM_INIT_RC}"
+    fi
+    if [ "${NVM_INIT_OK}" != 'NVM_SELF_UPGRADE_INIT_OK' ]; then
+      nvm_err "Downloaded nvm.sh for ${NVM_LATEST_VERSION} failed initialization check."
+      nvm_su_script_fail 1
+    fi
+    if nvm_has_executable "bash"; then
+      if ! command bash -n "${NVM_STAGE_DIR}/nvm-exec" >/dev/null 2>&1; then
+        nvm_err "Downloaded nvm-exec for ${NVM_LATEST_VERSION} failed syntax validation."
+        nvm_su_script_fail 1
+      fi
+      if ! command bash -n "${NVM_STAGE_DIR}/bash_completion" >/dev/null 2>&1; then
+        nvm_err "Downloaded bash_completion for ${NVM_LATEST_VERSION} failed syntax validation."
+        nvm_su_script_fail 1
+      fi
+    else
+      if ! command sh -n "${NVM_STAGE_DIR}/nvm-exec" >/dev/null 2>&1; then
+        nvm_err "Downloaded nvm-exec for ${NVM_LATEST_VERSION} failed syntax validation."
+        nvm_su_script_fail 1
+      fi
+      if nvm_has_executable "zsh" && ! command zsh -n "${NVM_STAGE_DIR}/bash_completion" >/dev/null 2>&1; then
+        nvm_err "Downloaded bash_completion for ${NVM_LATEST_VERSION} failed syntax validation."
+        nvm_su_script_fail 1
+      fi
+    fi
+    if ! command chmod 0644 "${NVM_STAGE_DIR}/nvm.sh" "${NVM_STAGE_DIR}/bash_completion" 2>/dev/null \
+      || ! command chmod 0755 "${NVM_STAGE_DIR}/nvm-exec" 2>/dev/null; then
+      nvm_err "Failed to set permissions on staged files in \"${NVM_UPGRADE_DIR}\"."
+      nvm_su_script_fail 1
+    fi
+
+    # Re-verify installation directory, script mode, and expected disk version
+    # right before backup and replacement so a concurrent external install
+    # (e.g. `install.sh` or conversion to git) is never overwritten or downgraded.
+    if [ -L "${NVM_UPGRADE_DIR}" ] || [ ! -d "${NVM_UPGRADE_DIR}" ] \
+      || [ -e "${NVM_UPGRADE_DIR}/.git" ] || [ -L "${NVM_UPGRADE_DIR}/.git" ]; then
+      nvm_err "Cannot self-upgrade: \"${NVM_UPGRADE_DIR}\" changed while downloading; aborting."
+      nvm_su_script_fail 1
+    fi
+    if [ -n "${NVM_SU_EXPECT_VER}" ]; then
+      NVM_CUR_DISK_VER="$(nvm_self_upgrade_disk_version "${NVM_UPGRADE_DIR}/nvm.sh" 2>/dev/null || :)"
+      if [ "${NVM_CUR_DISK_VER}" != "${NVM_SU_EXPECT_VER}" ]; then
+        nvm_err "Cannot self-upgrade: installed nvm version in \"${NVM_UPGRADE_DIR}/nvm.sh\" changed while downloading; aborting."
+        nvm_su_script_fail 1
+      fi
+    fi
+
+    if ! command mkdir -m 700 "${NVM_LOCK_DIR}/bak" 2>/dev/null; then
+      nvm_err "Failed to create backup directory in \"${NVM_LOCK_DIR}\"."
+      nvm_su_script_fail 1
+    fi
+    NVM_BAK_CREATED=1
+    for NVM_FILE in nvm-exec bash_completion nvm.sh; do
+      if [ -f "${NVM_UPGRADE_DIR}/${NVM_FILE}" ]; then
+        if ! command cp -p "${NVM_UPGRADE_DIR}/${NVM_FILE}" "${NVM_LOCK_DIR}/bak/${NVM_FILE}" 2>/dev/null; then
+          nvm_err "Failed to back up \"${NVM_UPGRADE_DIR}/${NVM_FILE}\"."
+          nvm_su_script_fail 1
+        fi
+      fi
+    done
+
+    # Mark replacement active under the lock BEFORE moving any file so
+    # `nvm_self_upgrade_release_lock` knows rollback is required on failure.
+    if ! (umask 077 && : >| "${NVM_LOCK_DIR}/replaced") 2>/dev/null; then
+      nvm_err "Failed to record replacement state in \"${NVM_LOCK_DIR}\"."
+      nvm_su_script_fail 1
+    fi
+    for NVM_FILE in nvm-exec bash_completion nvm.sh; do
+      if [ -L "${NVM_UPGRADE_DIR}/${NVM_FILE}" ] || { [ -e "${NVM_UPGRADE_DIR}/${NVM_FILE}" ] && [ ! -f "${NVM_UPGRADE_DIR}/${NVM_FILE}" ]; }; then
+        nvm_err "Cannot self-upgrade: \"${NVM_UPGRADE_DIR}/${NVM_FILE}\" is not a regular file."
+        nvm_su_script_fail 1
+      fi
+      NVM_MOVED="${NVM_MOVED} ${NVM_FILE}"
+      if ! command mv -f "${NVM_STAGE_DIR}/${NVM_FILE}" "${NVM_UPGRADE_DIR}/${NVM_FILE}" 2>/dev/null \
+        || [ -L "${NVM_UPGRADE_DIR}/${NVM_FILE}" ] || [ -d "${NVM_UPGRADE_DIR}/${NVM_FILE}" ] \
+        || [ ! -f "${NVM_UPGRADE_DIR}/${NVM_FILE}" ]; then
+        nvm_err "Failed to install ${NVM_FILE} into \"${NVM_UPGRADE_DIR}\"."
+        nvm_su_script_fail 1
+      fi
+    done
+    NVM_INSTALL_DONE=1
+    nvm_su_script_cleanup 0
+    exit 0
+  )
+}
+
+nvm_self_upgrade() {
+  if [ "$#" -ne 0 ]; then
+    nvm_err 'Usage: nvm self-upgrade'
+    nvm_err '  Run `nvm --help` for full help.'
+    return 127
+  fi
+  if nvm_is_zsh; then
+    setopt local_options no_err_return
+  fi
+
+  local NVM_UPGRADE_DIR
+  NVM_UPGRADE_DIR="${NVM_DIR-}"
+  if [ -n "${NVM_UPGRADE_DIR}" ]; then
+    while [ "${NVM_UPGRADE_DIR}" != '/' ]; do
+      case "${NVM_UPGRADE_DIR}" in
+        */)
+          NVM_UPGRADE_DIR="${NVM_UPGRADE_DIR%"${NVM_UPGRADE_DIR##*[!/]}"}"
+          if [ -z "${NVM_UPGRADE_DIR}" ]; then
+            NVM_UPGRADE_DIR='/'
+            break
+          fi
+        ;;
+        */.)
+          NVM_UPGRADE_DIR="${NVM_UPGRADE_DIR%/.}"
+          if [ -z "${NVM_UPGRADE_DIR}" ]; then
+            NVM_UPGRADE_DIR='/'
+            break
+          fi
+        ;;
+        *) break ;;
+      esac
+    done
+  fi
+  if [ -z "${NVM_UPGRADE_DIR}" ] || [ -L "${NVM_UPGRADE_DIR}" ] || [ ! -d "${NVM_UPGRADE_DIR}" ] \
+    || [ -L "${NVM_UPGRADE_DIR}/nvm.sh" ] || [ ! -f "${NVM_UPGRADE_DIR}/nvm.sh" ]; then
+    nvm_err "Cannot self-upgrade: NVM_DIR (\"${NVM_UPGRADE_DIR}\") is invalid, symlinked, or does not contain nvm.sh."
+    return 1
+  fi
+  local NVM_RES_TARGET
+  case "${NVM_UPGRADE_DIR}" in
+    /*) NVM_RES_TARGET="${NVM_UPGRADE_DIR}" ;;
+    *) NVM_RES_TARGET="./${NVM_UPGRADE_DIR}" ;;
+  esac
+  local NVM_RESOLVED_DIR
+  NVM_RESOLVED_DIR="$(
+    unset CDPATH
+    if nvm_is_zsh; then
+      nvm_cd -q -P "${NVM_RES_TARGET}" >/dev/null 2>&1 && builtin pwd -P && command printf 'x'
+    else
+      nvm_cd -P "${NVM_RES_TARGET}" >/dev/null 2>&1 && command pwd -P && command printf 'x'
+    fi
+  )" || NVM_RESOLVED_DIR=''
+  NVM_RESOLVED_DIR="${NVM_RESOLVED_DIR%
+x}"
+  if [ -z "${NVM_RESOLVED_DIR}" ]; then
+    nvm_err "Cannot self-upgrade: failed to resolve physical path for NVM_DIR (\"${NVM_UPGRADE_DIR}\")."
+    return 1
+  fi
+  local NVM_CHECK_PATH
+  for NVM_CHECK_PATH in "${NVM_UPGRADE_DIR}" "${NVM_RESOLVED_DIR}"; do
+    [ -n "${NVM_CHECK_PATH}" ] || continue
+    case "${NVM_CHECK_PATH}" in
+      */Cellar/nvm/* | /opt/homebrew/opt/nvm | /opt/homebrew/opt/nvm/* \
+      | /usr/local/opt/nvm | /usr/local/opt/nvm/* \
+      | /home/linuxbrew/.linuxbrew/opt/nvm | /home/linuxbrew/.linuxbrew/opt/nvm/* \
+      | /usr/share/nvm | /usr/share/nvm/* | /nix/store/*)
+        nvm_err "Cannot self-upgrade: \"${NVM_UPGRADE_DIR}\" appears to be managed by a package manager. Upgrade nvm with your package manager instead."
+        return 1
+      ;;
+    esac
+  done
+  NVM_UPGRADE_DIR="${NVM_RESOLVED_DIR}"
+  if [ ! -w "${NVM_UPGRADE_DIR}" ]; then
+    nvm_err "Cannot self-upgrade: \"${NVM_UPGRADE_DIR}\" is not writable."
+    return 1
+  fi
+
+  local NVM_UPGRADE_MODE
+  local NVM_REMOTE_NAME
+  NVM_REMOTE_NAME=''
+  if [ -e "${NVM_UPGRADE_DIR}/.git" ] || [ -L "${NVM_UPGRADE_DIR}/.git" ]; then
+    NVM_UPGRADE_MODE='git'
+    if [ -L "${NVM_UPGRADE_DIR}/.git" ] || [ ! -d "${NVM_UPGRADE_DIR}/.git" ]; then
+      nvm_err "Cannot self-upgrade: \"${NVM_UPGRADE_DIR}/.git\" is not a standard git directory."
+      return 1
+    fi
+    if ! nvm_has_executable "git"; then
+      nvm_err 'Cannot self-upgrade: git installation detected, but `git` executable was not found.'
+      return 1
+    fi
+    if [ ! -w "${NVM_UPGRADE_DIR}/.git" ]; then
+      nvm_err "Cannot self-upgrade: \"${NVM_UPGRADE_DIR}/.git\" is not writable."
+      return 1
+    fi
+    nvm_self_upgrade_git_check_clean "${NVM_UPGRADE_DIR}" || return 1
+    if ! NVM_REMOTE_NAME="$(nvm_self_upgrade_find_remote "${NVM_UPGRADE_DIR}")"; then
+      nvm_err "Cannot self-upgrade: no official nvm-sh/nvm git remote found in \"${NVM_UPGRADE_DIR}\"."
+      return 1
+    fi
+  elif nvm_has_executable "curl" || nvm_has_executable "wget"; then
+    NVM_UPGRADE_MODE='script'
+  elif nvm_has_executable "git"; then
+    nvm_err 'You need curl or wget to upgrade a non-git nvm installation.'
+    return 1
+  else
+    nvm_err 'You need git, curl, or wget to upgrade nvm.'
+    return 1
+  fi
+
+  local NVM_CURRENT_VERSION
+  NVM_CURRENT_VERSION="$(nvm --version)" || NVM_CURRENT_VERSION=''
+  local NVM_DISK_VERSION
+  NVM_DISK_VERSION="$(nvm_self_upgrade_disk_version "${NVM_UPGRADE_DIR}/nvm.sh" 2>/dev/null || :)"
+  if ! nvm_is_valid_self_upgrade_tag "v${NVM_DISK_VERSION}"; then
+    nvm_err "Unable to determine the installed nvm version in \"${NVM_UPGRADE_DIR}/nvm.sh\"."
+    return 1
+  fi
+
+  local NVM_LATEST_VERSION
+  NVM_LATEST_VERSION=''
+  local NVM_GET_LATEST_RC
+  NVM_GET_LATEST_RC=0
+  if [ "${NVM_UPGRADE_MODE}" = 'git' ]; then
+    if nvm_has_executable "curl" || nvm_has_executable "wget"; then
+      NVM_LATEST_VERSION="$(nvm_get_latest 2>/dev/null)" || NVM_GET_LATEST_RC=$?
+      if [ "${NVM_GET_LATEST_RC}" -gt 128 ]; then
+        return "${NVM_GET_LATEST_RC}"
+      fi
+    fi
+    if ! nvm_is_valid_self_upgrade_tag "${NVM_LATEST_VERSION}"; then
+      NVM_GET_LATEST_RC=0
+      NVM_LATEST_VERSION="$(nvm_self_upgrade_latest_git_tag "${NVM_UPGRADE_DIR}" "${NVM_REMOTE_NAME}" 2>/dev/null)" || NVM_GET_LATEST_RC=$?
+      if [ "${NVM_GET_LATEST_RC}" -gt 128 ]; then
+        return "${NVM_GET_LATEST_RC}"
+      fi
+    fi
+  else
+    NVM_LATEST_VERSION="$(nvm_get_latest)" || NVM_GET_LATEST_RC=$?
+    if [ "${NVM_GET_LATEST_RC}" -gt 128 ]; then
+      return "${NVM_GET_LATEST_RC}"
+    fi
+    if [ "${NVM_GET_LATEST_RC}" -ne 0 ]; then
+      return 2
+    fi
+  fi
+  if ! nvm_is_valid_self_upgrade_tag "${NVM_LATEST_VERSION}"; then
+    nvm_err 'Failed to determine the latest nvm release version.'
+    return 2
+  fi
+
+  # Serialize git and script upgrades under one per-installation lock held
+  # through version verification, upgrade, and shell reload, without touching
+  # the caller's shell signal traps (matching `nvm_acquire_install_lock`).
+  local NVM_LOCK_DIR
+  if [ "${NVM_UPGRADE_MODE}" = 'git' ]; then
+    NVM_LOCK_DIR="${NVM_UPGRADE_DIR}/.git/nvm-self-upgrade.lock"
+  else
+    NVM_LOCK_DIR="${NVM_UPGRADE_DIR}/.nvm-self-upgrade.lock"
+  fi
+  if ! command mkdir -m 700 "${NVM_LOCK_DIR}" 2>/dev/null; then
+    if [ -e "${NVM_LOCK_DIR}/rollback.failed" ]; then
+      nvm_err "Cannot self-upgrade: recovery backups remain in \"${NVM_LOCK_DIR}/bak\" from an incomplete rollback. Recover those files before removing \"${NVM_LOCK_DIR}\"."
+    elif [ -e "${NVM_LOCK_DIR}" ] || [ -L "${NVM_LOCK_DIR}" ]; then
+      nvm_err "Cannot self-upgrade: another upgrade appears to be in progress (lock \"${NVM_LOCK_DIR}\" exists). If no upgrade is running, check for any backups in \"${NVM_LOCK_DIR}/bak\" before removing \"${NVM_LOCK_DIR}\"."
+    else
+      nvm_err "Cannot self-upgrade: failed to create lock directory \"${NVM_LOCK_DIR}\"."
+    fi
+    return 1
+  fi
+
+  # Run post-lock revalidation, upgrade, and preflight validation inside one
+  # signal-protected subshell so HUP/INT/TERM (and unhandled child signals such
+  # as SIGKILL) roll back and release the lock across the entire pre-reload
+  # locked phase without altering caller traps.
+  local NVM_LOCK_OWNER
+  NVM_LOCK_OWNER="$(command sh -c 'printf "%s.%s.%s\n" "$PPID" "$$" "$(date +%s 2>/dev/null || :)"')"
+  if [ -z "${NVM_LOCK_OWNER}" ] || ! (umask 077 && nvm_echo "${NVM_LOCK_OWNER}" >| "${NVM_LOCK_DIR}/owner") 2>/dev/null; then
+    nvm_self_upgrade_release_lock "${NVM_UPGRADE_DIR}" "${NVM_LOCK_DIR}" 0 || :
+    nvm_err "Cannot self-upgrade: failed to initialize lock directory \"${NVM_LOCK_DIR}\"."
+    return 1
+  fi
+  local NVM_PREP_RC
+  NVM_PREP_RC=0
+  (
+    NVM_SU_LOCK_DIR_SUB="${NVM_UPGRADE_DIR}"
+    NVM_SU_LOCK_SUB="${NVM_LOCK_DIR}"
+    NVM_SU_LOCK_OWNER="${NVM_LOCK_OWNER}"
+    NVM_SU_LOCK_RB=0
+    NVM_SU_LOCK_DONE=0
+    NVM_SU_LOCK_CLEANED=0
+    nvm_su_lock_cleanup() {
+      if [ "${NVM_SU_LOCK_CLEANED}" -eq 1 ]; then
+        return 0
+      fi
+      NVM_SU_LOCK_CLEANED=1
+      trap '' HUP INT TERM
+      if [ "${NVM_SU_LOCK_DONE}" -ne 1 ] && [ -n "${NVM_SU_LOCK_DIR_SUB}" ] && [ -n "${NVM_SU_LOCK_SUB}" ] \
+        && [ -f "${NVM_SU_LOCK_SUB}/owner" ] && [ ! -L "${NVM_SU_LOCK_SUB}/owner" ] \
+        && [ "$(command cat "${NVM_SU_LOCK_SUB}/owner" 2>/dev/null || :)" = "${NVM_SU_LOCK_OWNER}" ]; then
+        if [ "$(PATH='/dev/null' command -v nvm_self_upgrade_release_lock 2>/dev/null || :)" = 'nvm_self_upgrade_release_lock' ]; then
+          nvm_self_upgrade_release_lock "${NVM_SU_LOCK_DIR_SUB}" "${NVM_SU_LOCK_SUB}" "${NVM_SU_LOCK_RB}" 0 >/dev/null || :
+        fi
+      fi
+    }
+    nvm_su_lock_fail() {
+      nvm_su_lock_cleanup
+      exit "${1-1}"
+    }
+    trap 'nvm_su_lock_cleanup; exit 129' HUP
+    trap 'nvm_su_lock_cleanup; exit 130' INT
+    trap 'nvm_su_lock_cleanup; exit 143' TERM
+
+    if [ -L "${NVM_UPGRADE_DIR}" ] || [ ! -d "${NVM_UPGRADE_DIR}" ]; then
+      nvm_err "Cannot self-upgrade: NVM_DIR (\"${NVM_UPGRADE_DIR}\") is no longer a valid directory."
+      nvm_su_lock_fail 1
+    fi
+    NVM_LOCKED_HEAD=''
+    if [ "${NVM_UPGRADE_MODE}" = 'git' ]; then
+      if [ -L "${NVM_UPGRADE_DIR}/.git" ] || [ ! -d "${NVM_UPGRADE_DIR}/.git" ]; then
+        nvm_err "Cannot self-upgrade: \"${NVM_UPGRADE_DIR}/.git\" is no longer a standard git directory."
+        nvm_su_lock_fail 1
+      fi
+      nvm_self_upgrade_git_check_clean "${NVM_UPGRADE_DIR}" || nvm_su_lock_fail 1
+      NVM_LOCKED_URL="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" ls-remote --get-url -- "${NVM_REMOTE_NAME}" 2>/dev/null || :)"
+      if ! nvm_self_upgrade_is_official_git_url "${NVM_LOCKED_URL}"; then
+        nvm_err "Cannot self-upgrade: remote \"${NVM_REMOTE_NAME}\" in \"${NVM_UPGRADE_DIR}\" no longer points to an official nvm-sh/nvm URL."
+        nvm_su_lock_fail 1
+      fi
+      NVM_LOCKED_HEAD="$(nvm_self_upgrade_git_cmd "${NVM_UPGRADE_DIR}" rev-parse --verify HEAD 2>/dev/null || :)"
+    elif [ -e "${NVM_UPGRADE_DIR}/.git" ] || [ -L "${NVM_UPGRADE_DIR}/.git" ]; then
+      nvm_err "Cannot self-upgrade: \"${NVM_UPGRADE_DIR}\" changed to a git repository during upgrade; retry \`nvm self-upgrade\`."
+      nvm_su_lock_fail 1
+    fi
+    NVM_DISK_VERSION="$(nvm_self_upgrade_disk_version "${NVM_UPGRADE_DIR}/nvm.sh" 2>/dev/null || :)"
+    if ! nvm_is_valid_self_upgrade_tag "v${NVM_DISK_VERSION}"; then
+      nvm_err "Unable to determine the installed nvm version in \"${NVM_UPGRADE_DIR}/nvm.sh\"."
+      nvm_su_lock_fail 1
+    fi
+
+    if nvm_version_greater "${NVM_DISK_VERSION}" "${NVM_LATEST_VERSION}"; then
+      if [ "${NVM_CURRENT_VERSION}" = "${NVM_DISK_VERSION}" ]; then
+        NVM_UNLOCK_RC=0
+        nvm_self_upgrade_release_lock "${NVM_UPGRADE_DIR}" "${NVM_LOCK_DIR}" 0 || NVM_UNLOCK_RC=$?
+        nvm_echo "Installed nvm (v${NVM_DISK_VERSION}) is newer than the latest release (${NVM_LATEST_VERSION}); skipping upgrade."
+        NVM_SU_LOCK_DONE=1
+        if [ "${NVM_UNLOCK_RC}" -ne 0 ]; then
+          exit "${NVM_UNLOCK_RC}"
+        fi
+        exit 10
+      fi
+      # Disk already holds a newer release than discovered (e.g. upgraded by
+      # another shell): keep downgrade protection and reload the disk release.
+      NVM_LATEST_VERSION="v${NVM_DISK_VERSION}"
+    fi
+    if nvm_is_valid_self_upgrade_tag "v${NVM_CURRENT_VERSION}" && nvm_version_greater "${NVM_CURRENT_VERSION}" "${NVM_LATEST_VERSION}"; then
+      NVM_UNLOCK_RC=0
+      nvm_self_upgrade_release_lock "${NVM_UPGRADE_DIR}" "${NVM_LOCK_DIR}" 0 || NVM_UNLOCK_RC=$?
+      nvm_echo "Loaded nvm (v${NVM_CURRENT_VERSION}) is newer than the latest release (${NVM_LATEST_VERSION}); skipping upgrade."
+      NVM_SU_LOCK_DONE=1
+      if [ "${NVM_UNLOCK_RC}" -ne 0 ]; then
+        exit "${NVM_UNLOCK_RC}"
+      fi
+      exit 10
+    fi
+    if [ "v${NVM_DISK_VERSION}" = "${NVM_LATEST_VERSION}" ] && [ "v${NVM_CURRENT_VERSION}" = "${NVM_LATEST_VERSION}" ]; then
+      NVM_UNLOCK_RC=0
+      nvm_self_upgrade_release_lock "${NVM_UPGRADE_DIR}" "${NVM_LOCK_DIR}" 0 || NVM_UNLOCK_RC=$?
+      nvm_echo "You already have the latest nvm (${NVM_LATEST_VERSION})."
+      NVM_SU_LOCK_DONE=1
+      if [ "${NVM_UNLOCK_RC}" -ne 0 ]; then
+        exit "${NVM_UNLOCK_RC}"
+      fi
+      exit 10
+    fi
+
+    if [ "v${NVM_DISK_VERSION}" != "${NVM_LATEST_VERSION}" ]; then
+      NVM_SU_LOCK_RB=1
+      NVM_STEP_RC=0
+      if [ "${NVM_UPGRADE_MODE}" = 'git' ]; then
+        nvm_self_upgrade_git "${NVM_UPGRADE_DIR}" "${NVM_REMOTE_NAME}" "${NVM_LATEST_VERSION}" "${NVM_LOCK_DIR}" "${NVM_LOCKED_HEAD}" || NVM_STEP_RC=$?
+      else
+        nvm_self_upgrade_script "${NVM_UPGRADE_DIR}" "${NVM_LATEST_VERSION}" "${NVM_LOCK_DIR}" "${NVM_DISK_VERSION}" || NVM_STEP_RC=$?
+      fi
+      if [ "${NVM_STEP_RC}" -ne 0 ]; then
+        # `nvm_su_lock_cleanup` checks `${NVM_LOCK_DIR}/owner`, so handled child
+        # signals (which already rolled back & removed the lock) are skipped,
+        # while unhandled signals (e.g. SIGKILL) still roll back and unlock.
+        nvm_su_lock_fail "${NVM_STEP_RC}"
+      fi
+    fi
+
+    # Validate the on-disk `nvm.sh` in a nested subshell BEFORE live sourcing on
+    # both reload-only paths and newly checked-out Git releases (script mode
+    # already validated before moving files), so a missing, symlinked,
+    # unreadable, or broken `nvm.sh` never aborts a non-interactive POSIX shell.
+    if [ "v${NVM_DISK_VERSION}" = "${NVM_LATEST_VERSION}" ] || [ "${NVM_UPGRADE_MODE}" = 'git' ]; then
+      NVM_PREFLIGHT_RC=0
+      NVM_PREFLIGHT_OK=''
+      if [ ! -L "${NVM_UPGRADE_DIR}/nvm.sh" ] && [ -f "${NVM_UPGRADE_DIR}/nvm.sh" ] && [ -r "${NVM_UPGRADE_DIR}/nvm.sh" ]; then
+        NVM_PREFLIGHT_OK="$(
+          unset -f nvm
+          set -- --no-use
+          # shellcheck source=/dev/null
+          \. "${NVM_UPGRADE_DIR}/nvm.sh" >/dev/null 2>&1 || exit 1
+          [ "v$(nvm --version)" = "${NVM_LATEST_VERSION}" ] || exit 1
+          command printf 'NVM_SELF_UPGRADE_INIT_OK\n'
+        )" || NVM_PREFLIGHT_RC=$?
+      fi
+      if [ "${NVM_PREFLIGHT_RC}" -gt 128 ]; then
+        nvm_su_lock_fail "${NVM_PREFLIGHT_RC}"
+      fi
+      if [ "${NVM_PREFLIGHT_OK}" != 'NVM_SELF_UPGRADE_INIT_OK' ]; then
+        nvm_err "Failed to validate \"${NVM_UPGRADE_DIR}/nvm.sh\" before reload."
+        nvm_su_lock_fail 1
+      fi
+    fi
+
+    if ! (umask 077 && command printf '%s\n%s\n' "${NVM_DISK_VERSION}" "${NVM_LATEST_VERSION}" >| "${NVM_LOCK_DIR}/ready") 2>/dev/null; then
+      nvm_err "Failed to record upgrade state in \"${NVM_LOCK_DIR}\"."
+      nvm_su_lock_fail 1
+    fi
+    NVM_SU_LOCK_DONE=1
+    exit 0
+  ) || NVM_PREP_RC=$?
+  if [ "${NVM_PREP_RC}" -eq 10 ]; then
+    return 0
+  fi
+  if [ "${NVM_PREP_RC}" -ne 0 ]; then
+    # If the prep subshell itself died on an uncatchable signal (e.g. SIGKILL),
+    # our owner marker is still intact: roll back and release our lock safely.
+    if [ ! -e "${NVM_LOCK_DIR}/rollback.failed" ] \
+      && [ -f "${NVM_LOCK_DIR}/owner" ] && [ ! -L "${NVM_LOCK_DIR}/owner" ] \
+      && [ "$(command cat "${NVM_LOCK_DIR}/owner" 2>/dev/null || :)" = "${NVM_LOCK_OWNER}" ]; then
+      nvm_self_upgrade_release_lock "${NVM_UPGRADE_DIR}" "${NVM_LOCK_DIR}" 1 0 || :
+    fi
+    return "${NVM_PREP_RC}"
+  fi
+  if [ -L "${NVM_LOCK_DIR}/ready" ] || [ ! -f "${NVM_LOCK_DIR}/ready" ] || [ ! -r "${NVM_LOCK_DIR}/ready" ] \
+    || ! { IFS= read -r NVM_DISK_VERSION && IFS= read -r NVM_LATEST_VERSION; } < "${NVM_LOCK_DIR}/ready" \
+    || ! nvm_is_valid_self_upgrade_tag "v${NVM_DISK_VERSION}" \
+    || ! nvm_is_valid_self_upgrade_tag "${NVM_LATEST_VERSION}"; then
+    nvm_self_upgrade_release_lock "${NVM_UPGRADE_DIR}" "${NVM_LOCK_DIR}" 1 0 || :
+    nvm_err "Failed to read upgrade state from \"${NVM_LOCK_DIR}\"."
+    return 1
+  fi
+  command rm -f "${NVM_LOCK_DIR}/ready" 2>/dev/null || :
+
+  # Decide whether rollback should reload the disk backup BEFORE live sourcing,
+  # while the original version-comparison helpers are still intact.
+  local NVM_RB_RELOAD
+  NVM_RB_RELOAD=1
+  if nvm_is_valid_self_upgrade_tag "v${NVM_CURRENT_VERSION}" && nvm_version_greater "${NVM_CURRENT_VERSION}" "v${NVM_DISK_VERSION}"; then
+    NVM_RB_RELOAD=0
+  fi
+
+  local NVM_RELOAD_OK
+  NVM_RELOAD_OK=1
+  if [ -L "${NVM_UPGRADE_DIR}/nvm.sh" ] || [ ! -f "${NVM_UPGRADE_DIR}/nvm.sh" ] || [ ! -r "${NVM_UPGRADE_DIR}/nvm.sh" ]; then
+    NVM_RELOAD_OK=0
+  else
+    set -- --no-use
+    # shellcheck source=/dev/null
+    if ! \. "${NVM_UPGRADE_DIR}/nvm.sh"; then
+      NVM_RELOAD_OK=0
+    fi
+    set --
+  fi
+
+  local NVM_NEW_VERSION
+  NVM_NEW_VERSION=''
+  if [ "${NVM_RELOAD_OK}" -eq 1 ]; then
+    NVM_NEW_VERSION="$(nvm --version)" || NVM_NEW_VERSION=''
+    if [ "v${NVM_NEW_VERSION}" = "${NVM_LATEST_VERSION}" ]; then
+      local NVM_FROM_VERSION
+      NVM_FROM_VERSION="${NVM_CURRENT_VERSION}"
+      if [ "${NVM_FROM_VERSION}" = "${NVM_NEW_VERSION}" ]; then
+        NVM_FROM_VERSION="${NVM_DISK_VERSION}"
+      fi
+      # Remove lock inline so upgrading to a future release that renames or
+      # changes `nvm_self_upgrade_release_lock` never strands the lock.
+      if ! command rm -rf "${NVM_LOCK_DIR}" 2>/dev/null; then
+        nvm_err "nvm upgraded from v${NVM_FROM_VERSION} to v${NVM_NEW_VERSION}, but failed to remove lock directory \"${NVM_LOCK_DIR}\"; remove it manually before running \`nvm self-upgrade\` again."
+        return 1
+      fi
+      nvm_echo "nvm successfully upgraded from v${NVM_FROM_VERSION} to v${NVM_NEW_VERSION}!"
+      return 0
+    fi
+  fi
+
+  if [ "$(PATH='/dev/null' command -v nvm_self_upgrade_release_lock 2>/dev/null || :)" = 'nvm_self_upgrade_release_lock' ]; then
+    nvm_self_upgrade_release_lock "${NVM_UPGRADE_DIR}" "${NVM_LOCK_DIR}" 1 "${NVM_RB_RELOAD}" || :
+    if [ "${NVM_RB_RELOAD}" -eq 0 ]; then
+      nvm_err "Warning: skipped reloading older disk backup (v${NVM_DISK_VERSION}) over previously loaded nvm (v${NVM_CURRENT_VERSION}); your current shell may have partially loaded ${NVM_LATEST_VERSION}. Start a new shell or re-source a valid nvm.sh."
+    fi
+  else
+    nvm_err "Failed to roll back after reloading \"${NVM_UPGRADE_DIR}/nvm.sh\"; inspect \"${NVM_LOCK_DIR}\" before retrying."
+  fi
+  local NVM_NEW_VER_LABEL
+  NVM_NEW_VER_LABEL='unknown'
+  if [ -n "${NVM_NEW_VERSION}" ]; then
+    NVM_NEW_VER_LABEL="v$(command printf '%s' "${NVM_NEW_VERSION}" | LC_ALL=C command tr -c '\040-\176' '?')"
+  fi
+  if [ "${NVM_RELOAD_OK}" -ne 1 ]; then
+    if [ "v${NVM_DISK_VERSION}" = "${NVM_LATEST_VERSION}" ]; then
+      nvm_err "Failed to reload \"${NVM_UPGRADE_DIR}/nvm.sh\"; your current shell may have partially loaded ${NVM_LATEST_VERSION}. Start a new shell or re-source \"${NVM_UPGRADE_DIR}/nvm.sh\"."
+    else
+      nvm_err "Failed to reload \"${NVM_UPGRADE_DIR}/nvm.sh\" after upgrade."
+    fi
+  elif [ "v${NVM_DISK_VERSION}" = "${NVM_LATEST_VERSION}" ]; then
+    nvm_err "nvm reload failed: expected ${NVM_LATEST_VERSION}, got ${NVM_NEW_VER_LABEL}; your current shell may have partially loaded ${NVM_LATEST_VERSION}. Start a new shell or re-source \"${NVM_UPGRADE_DIR}/nvm.sh\"."
+  else
+    nvm_err "nvm upgrade failed: expected ${NVM_LATEST_VERSION}, got ${NVM_NEW_VER_LABEL}."
+  fi
+  return 1
+}
+
 nvm() {
   if [ "$#" -lt 1 ]; then
     nvm --help
@@ -5768,6 +6966,7 @@ nvm() {
         nvm_echo '    --only=<categories>                       Only select from these version categories (see above)'
         nvm_echo '  nvm cache dir                               Display path to the cache directory for nvm. Defaults to `$NVM_DIR/.cache`; set `$NVM_CACHE_DIR` to change it'
         nvm_echo '  nvm cache clear                             Empty cache directory for nvm. If `$NVM_CACHE_DIR` is set, only removes what nvm put there'
+        nvm_echo '  nvm self-upgrade                            Upgrade nvm to the latest release version'
         nvm_echo '  nvm set-colors [<color codes>]              Set five text colors using format "yMeBg". Available when supported.'
         nvm_print_color_legend
         nvm_echo 'Example:'
@@ -5841,6 +7040,10 @@ nvm() {
           return 127
         ;;
       esac
+    ;;
+
+    "self-upgrade")
+      nvm_self_upgrade "$@"
     ;;
 
     "debug")
@@ -7793,6 +8996,10 @@ nvm() {
         nvm_file_identity nvm_process_nvmrc nvm_process_nvmrc_content nvm_nvmrc_invalid_msg nvm_is_version_or_alias \
         nvm_write_nvmrc nvm_hash_reset \
         nvm_prune \
+        nvm_is_valid_self_upgrade_tag nvm_self_upgrade_is_official_git_url nvm_self_upgrade_disk_version \
+        nvm_self_upgrade_git_cmd nvm_self_upgrade_find_remote \
+        nvm_self_upgrade_latest_git_tag nvm_self_upgrade_git_check_clean nvm_self_upgrade_restore_files nvm_self_upgrade_release_lock \
+        nvm_self_upgrade_git nvm_self_upgrade_script nvm_self_upgrade \
         >/dev/null 2>&1
       unset NVM_NODEJS_ORG_MIRROR NVM_IOJS_ORG_MIRROR NVM_DIR NVM_CACHE_DIR \
         NVM_CD_FLAGS NVM_BIN NVM_INC NVM_MAKE_JOBS NVM_INSTALL_LOCK \

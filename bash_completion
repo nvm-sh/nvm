@@ -174,7 +174,8 @@ __nvm_candidates() {
       *)
         __nvm_complete help install uninstall use run exec alias unalias \
           reinstall-packages current list ls list-remote ls-remote install-latest-npm \
-          cache deactivate unload version version-remote which prune debug set-colors
+          cache deactivate unload version version-remote which prune debug set-colors \
+          self-upgrade
         ;;
     esac
     return 0
