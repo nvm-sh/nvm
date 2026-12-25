@@ -156,13 +156,65 @@ nvm_curl_use_compression() {
 nvm_get_latest() {
   local NVM_LATEST_URL
   local CURL_COMPRESSED_FLAG
+  local NVM_DL_RC
+  NVM_DL_RC=0
   if nvm_has_executable "curl"; then
     if nvm_curl_use_compression; then
       CURL_COMPRESSED_FLAG="--compressed"
     fi
-    NVM_LATEST_URL="$(command curl -q ${CURL_COMPRESSED_FLAG:-} -w "%{url_effective}\\n" -L -s -S https://latest.nvm.sh -o /dev/null)"
+    NVM_LATEST_URL="$(command curl -q ${CURL_COMPRESSED_FLAG:-} -w "%{url_effective}\\n" -L -s -S https://latest.nvm.sh -o /dev/null)" || NVM_DL_RC=$?
+    if [ "${NVM_DL_RC}" -gt 128 ]; then
+      return "${NVM_DL_RC}"
+    elif [ "${NVM_DL_RC}" -ne 0 ]; then
+      NVM_LATEST_URL=''
+    fi
   elif nvm_has_executable "wget"; then
-    NVM_LATEST_URL="$(command wget -q https://latest.nvm.sh --server-response -O /dev/null 2>&1 | command awk '/^  Location: /{DEST=$2} END{ print DEST }')"
+    local NVM_WGET_VER
+    local NVM_WGET_VER_RC
+    NVM_WGET_VER_RC=0
+    NVM_WGET_VER="$(command wget --version 2>/dev/null)" || NVM_WGET_VER_RC=$?
+    if [ "${NVM_WGET_VER_RC}" -gt 128 ]; then
+      return "${NVM_WGET_VER_RC}"
+    fi
+    local NVM_WGET_AWK
+    NVM_WGET_AWK='
+      /^__NVM_WGET_RC__=[0-9]+$/ { rc = substr($0, 17); next }
+      {
+        s = $0
+        sub(/^[0-9]+\.[0-9]+\.[0-9]+ /, "", s)
+        if (s ~ /^[ \t]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:/) {
+          sub(/^[ \t]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[ \t]*/, "", s)
+          sub(/[ \t\r].*$/, "", s)
+          if (s != "") DEST = s
+        }
+      }
+      END {
+        if (rc == "") exit 1
+        if (rc + 0 != 0) exit (rc + 0)
+        print DEST
+      }
+    '
+    # Stream raw wget headers directly into awk in a subshell with tracing disabled
+    # so response cookies and Wget2 `-d` request headers never leak into `set -x` logs.
+    # GNU Wget2 suppresses headers under -q and skips -S header output for 0-byte
+    # redirect responses (such as the /releases/latest 302 from GitHub).
+    NVM_LATEST_URL="$(
+      set +e +x
+      {
+        NVM_WGET_RC=0
+        if [ "${NVM_WGET_VER_RC}" -eq 0 ] && nvm_echo "${NVM_WGET_VER}" | nvm_grep -q '^GNU Wget2'; then
+          LC_ALL=C command wget --no-quiet -d -O /dev/null https://latest.nvm.sh 2>&1 || NVM_WGET_RC=$?
+        else
+          command wget -q -S -O /dev/null https://latest.nvm.sh 2>&1 || NVM_WGET_RC=$?
+        fi
+        command printf '\n__NVM_WGET_RC__=%s\n' "${NVM_WGET_RC}"
+      } | LC_ALL=C command awk "${NVM_WGET_AWK}"
+    )" || NVM_DL_RC=$?
+    if [ "${NVM_DL_RC}" -gt 128 ]; then
+      return "${NVM_DL_RC}"
+    elif [ "${NVM_DL_RC}" -ne 0 ]; then
+      NVM_LATEST_URL=''
+    fi
   else
     nvm_err 'nvm needs curl or wget to proceed.'
     return 1

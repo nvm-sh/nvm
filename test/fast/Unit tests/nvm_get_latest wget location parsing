@@ -1,0 +1,371 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+NVM_DIR="${TEST_ROOT}"
+export NVM_DIR
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+set --
+
+# Match Urchin's TEST_SHELL (or the active shell) for separate-process `set -e` / signal checks.
+run_subshell() {
+  if [ -n "${TEST_SHELL-}" ]; then
+    case "${TEST_SHELL}" in
+      zsh | */zsh) "${TEST_SHELL}" -f "$@" ;;
+      *) "${TEST_SHELL}" "$@" ;;
+    esac
+  elif [ -n "${BASH_VERSION-}" ]; then
+    if [ -n "${POSIXLY_CORRECT+x}" ]; then
+      bash --posix "$@"
+    else
+      bash "$@"
+    fi
+  elif [ -n "${ZSH_VERSION-}" ]; then
+    zsh -f "$@"
+  elif [ -n "${KSH_VERSION-}" ]; then
+    if command -v mksh >/dev/null 2>&1; then
+      mksh "$@"
+    else
+      ksh "$@"
+    fi
+  else
+    sh "$@"
+  fi
+}
+
+WGET_BIN="${TEST_ROOT}/bin"
+mkdir -p "${WGET_BIN}" || die 'failed to create shim dir'
+cat > "${WGET_BIN}/wget" <<'EOF' || die 'failed to write wget shim'
+#!/bin/sh
+if [ "${1-}" = '--version' ]; then
+  if [ "${NVM_TEST_WGET_MODE-}" = 'wget2' ]; then
+    printf 'GNU Wget2 2.2.0 - multithreaded metalink/file/website downloader\n'
+  else
+    printf 'nvm-unit-wget-shim\n'
+  fi
+  exit 0
+fi
+if [ "${NVM_TEST_WGET_MODE-}" = 'wget2' ]; then
+  HAS_D=0
+  HAS_NO_QUIET=0
+  for a in "$@"; do
+    case "$a" in
+      -d | --debug) HAS_D=1 ;;
+      --no-quiet) HAS_NO_QUIET=1 ;;
+      -q | --quiet) exit 1 ;;
+    esac
+  done
+  [ "${HAS_D}" -eq 1 ] && [ "${HAS_NO_QUIET}" -eq 1 ] || exit 1
+  printf '25.123456.100 HTTP/2 301\r\n' >&2
+  printf '25.123456.101 location: https://github.com/nvm-sh/nvm/releases/latest\r\n' >&2
+  printf '25.123456.102 Set-Cookie: _gh_sess=nvm-secret-trace-sentinel\r\n' >&2
+  printf '25.123456.200 HTTP/2 302\r\n' >&2
+  printf '25.123456.201 location: https://github.com/nvm-sh/nvm/releases/tag/v8.4.0\r\n' >&2
+  printf '25.123456.202 content-length: 0\r\n' >&2
+  exit 0
+fi
+HAS_Q=0
+HAS_S=0
+for a in "$@"; do
+  case "$a" in
+    --server-response) exit 1 ;;
+    -q) HAS_Q=1 ;;
+    -S) HAS_S=1 ;;
+  esac
+done
+[ "${HAS_Q}" -eq 1 ] && [ "${HAS_S}" -eq 1 ] || exit 1
+if [ "${NVM_TEST_WGET_MODE-}" = 'following' ]; then
+  printf '  HTTP/1.1 302 Found\r\n' >&2
+  printf '  Location: https://github.com/nvm-sh/nvm/releases/tag/v8.2.0\r\n' >&2
+  printf 'Location: https://github.com/nvm-sh/nvm/releases/tag/v8.2.0 [following]\n' >&2
+elif [ "${NVM_TEST_WGET_MODE-}" = 'upper_nonascii' ]; then
+  printf 'Saving to: \342\200\230/dev/null\342\200\231 \377\n' >&2
+  printf '  LOCATION: https://github.com/nvm-sh/nvm/releases/tag/v8.3.0\r\n' >&2
+else
+  printf 'HTTP/1.1 302 Found\r\n' >&2
+  printf 'location:https://github.com/nvm-sh/nvm/releases/tag/v8.1.0\r\n' >&2
+fi
+exit 0
+EOF
+chmod 0755 "${WGET_BIN}/wget" || die 'failed to chmod wget shim'
+
+WGET_RESOLVED="$(
+  PATH="${WGET_BIN}:${PATH}"
+  export PATH
+  command -v wget 2>/dev/null || :
+)"
+SUB_WGET_RESOLVED="$(
+  run_subshell -c '
+    PATH="$1:${PATH}"
+    export PATH
+    command -v wget 2>/dev/null || :
+  ' _ "${WGET_BIN}"
+)"
+if [ "${WGET_RESOLVED}" != 'wget' ] && [ "${SUB_WGET_RESOLVED}" != 'wget' ]; then
+  # BusyBox standalone applet ignores PATH overrides for `command wget`; skip only wget cases there
+  SHIM_VER="$(
+    PATH="${WGET_BIN}:${PATH}"
+    export PATH
+    command wget --version 2>/dev/null || :
+  )"
+  [ "${SHIM_VER}" = 'nvm-unit-wget-shim' ] \
+    || die "wget shim was not invoked (got '${SHIM_VER}')"
+  SUB_WGET_VER="$(
+    run_subshell -c '
+      PATH="$1:${PATH}"
+      export PATH
+      command wget --version 2>/dev/null || :
+    ' _ "${WGET_BIN}"
+  )"
+  [ "${SUB_WGET_VER}" = 'nvm-unit-wget-shim' ] \
+    || die "wget shim was not invoked in subshell (got '${SUB_WGET_VER}')"
+
+  GOT="$(
+    PATH="${WGET_BIN}:${PATH}"
+    export PATH
+    nvm_has_executable() { [ "${1-}" = 'wget' ]; }
+    nvm_get_latest
+  )" || die 'nvm_get_latest failed on lowercase location without space'
+  [ "${GOT}" = 'v8.1.0' ] || die "expected v8.1.0, got '${GOT}'"
+
+  GOT_F="$(
+    NVM_TEST_WGET_MODE='following'
+    export NVM_TEST_WGET_MODE
+    PATH="${WGET_BIN}:${PATH}"
+    export PATH
+    nvm_has_executable() { [ "${1-}" = 'wget' ]; }
+    nvm_get_latest
+  )" || die 'nvm_get_latest failed on GNU wget [following] line'
+  [ "${GOT_F}" = 'v8.2.0' ] || die "expected v8.2.0, got '${GOT_F}'"
+
+  GOT_U="$(
+    NVM_TEST_WGET_MODE='upper_nonascii'
+    export NVM_TEST_WGET_MODE
+    PATH="${WGET_BIN}:${PATH}"
+    export PATH
+    nvm_has_executable() { [ "${1-}" = 'wget' ]; }
+    nvm_get_latest
+  )" || die 'nvm_get_latest failed on uppercase LOCATION with non-ASCII wget output'
+  [ "${GOT_U}" = 'v8.3.0' ] || die "expected v8.3.0, got '${GOT_U}'"
+
+  GOT_W2="$(
+    NVM_TEST_WGET_MODE='wget2'
+    export NVM_TEST_WGET_MODE
+    PATH="${WGET_BIN}:${PATH}"
+    export PATH
+    nvm_has_executable() { [ "${1-}" = 'wget' ]; }
+    nvm_get_latest
+  )" || die 'nvm_get_latest failed on GNU Wget2 two-hop 0-byte redirect'
+  [ "${GOT_W2}" = 'v8.4.0' ] || die "expected v8.4.0 from GNU Wget2, got '${GOT_W2}'"
+
+  # Raw wget response headers (e.g. Set-Cookie) must not leak into `set -x` traces
+  GOT_TRACE="$(
+    NVM_TEST_WGET_MODE='wget2'
+    export NVM_TEST_WGET_MODE
+    PATH="${WGET_BIN}:${PATH}"
+    export PATH
+    nvm_has_executable() { [ "${1-}" = 'wget' ]; }
+    exec 2>"${TEST_ROOT}/wget-trace.err"
+    set -x
+    nvm_get_latest
+  )" || die 'nvm_get_latest failed under set -x'
+  [ "${GOT_TRACE}" = 'v8.4.0' ] || die "expected v8.4.0 under set -x, got '${GOT_TRACE}'"
+  [ -s "${TEST_ROOT}/wget-trace.err" ] || die 'set -x trace file was unexpectedly empty'
+  case "$(cat "${TEST_ROOT}/wget-trace.err")" in
+    *'nvm-secret-trace-sentinel'*) die 'raw wget headers leaked into set -x trace!' ;;
+  esac
+
+  # Nonzero wget exit must clear any partial Location header, emit the standard
+  # redirect diagnostic, keep stdout empty, and return exit 2 even under `set -e`
+  # in a separate shell process (not suppressed by outer `||`).
+  WGET_HIT="${TEST_ROOT}/wget-hit"
+  export WGET_HIT
+  rm -f "${WGET_HIT}"
+  cat > "${WGET_BIN}/wget" <<'EOF' || die 'failed to write failing wget shim'
+#!/bin/sh
+if [ "${1-}" = '--version' ]; then
+  exit 1
+fi
+: > "${WGET_HIT}"
+printf '  Location: https://github.com/nvm-sh/nvm/releases/tag/v8.9.0\r\n' >&2
+exit 8
+EOF
+  chmod 0755 "${WGET_BIN}/wget" || die 'failed to chmod failing wget shim'
+  WGET_RC=0
+  (
+    set +x
+    run_subshell -e -c '
+      NVM_SH="$1"
+      SHIM_DIR="$2"
+      set -- --no-use
+      . "${NVM_SH}"
+      set --
+      PATH="${SHIM_DIR}:${PATH}"
+      export PATH
+      nvm_has_executable() { [ "${1-}" = "wget" ]; }
+      nvm_get_latest
+    ' _ '../../../nvm.sh' "${WGET_BIN}" >"${TEST_ROOT}/wget.out" 2>"${TEST_ROOT}/wget.err"
+  ) || WGET_RC=$?
+  [ -f "${WGET_HIT}" ] || die 'failing wget shim was not invoked'
+  [ "${WGET_RC}" = '2' ] \
+    || die "expected exit 2 under set -e, got '${WGET_RC}'"
+  [ ! -s "${TEST_ROOT}/wget.out" ] \
+    || die "expected empty stdout on wget failure, got '$(cat "${TEST_ROOT}/wget.out")'"
+  case "$(cat "${TEST_ROOT}/wget.err")" in
+    *'https://latest.nvm.sh did not redirect to the latest release on GitHub'*) ;;
+    *) die "expected redirect diagnostic on stderr, got '$(cat "${TEST_ROOT}/wget.err")'" ;;
+  esac
+
+  # Signal exit (>128) from wget propagates directly without returning a partial
+  # Location header or converting the interruption into exit 2.
+  rm -f "${WGET_HIT}"
+  cat > "${WGET_BIN}/wget" <<'EOF' || die 'failed to write signal wget shim'
+#!/bin/sh
+if [ "${1-}" = '--version' ]; then
+  exit 1
+fi
+: > "${WGET_HIT}"
+printf '  Location: https://github.com/nvm-sh/nvm/releases/tag/v8.9.0\r\n' >&2
+exit 130
+EOF
+  chmod 0755 "${WGET_BIN}/wget" || die 'failed to chmod signal wget shim'
+  WGET_SIG_RC=0
+  (
+    set +x
+    run_subshell -e -c '
+      NVM_SH="$1"
+      SHIM_DIR="$2"
+      set -- --no-use
+      . "${NVM_SH}"
+      set --
+      PATH="${SHIM_DIR}:${PATH}"
+      export PATH
+      nvm_has_executable() { [ "${1-}" = "wget" ]; }
+      nvm_get_latest
+    ' _ '../../../nvm.sh' "${WGET_BIN}" >"${TEST_ROOT}/wget-sig.out" 2>"${TEST_ROOT}/wget-sig.err"
+  ) || WGET_SIG_RC=$?
+  [ -f "${WGET_HIT}" ] || die 'signal wget shim was not invoked'
+  [ "${WGET_SIG_RC}" = '130' ] \
+    || die "expected signal exit 130 from wget under set -e, got '${WGET_SIG_RC}'"
+  [ ! -s "${TEST_ROOT}/wget-sig.out" ] \
+    || die "expected empty stdout on wget signal exit, got '$(cat "${TEST_ROOT}/wget-sig.out")'"
+  [ ! -s "${TEST_ROOT}/wget-sig.err" ] \
+    || die "expected empty stderr on wget signal exit, got '$(cat "${TEST_ROOT}/wget-sig.err")'"
+
+  # Signal exit (>128) during `wget --version` probe also aborts immediately
+  rm -f "${WGET_HIT}"
+  cat > "${WGET_BIN}/wget" <<'EOF' || die 'failed to write version-signal wget shim'
+#!/bin/sh
+if [ "${1-}" = '--version' ]; then
+  exit 130
+fi
+: > "${WGET_HIT}"
+printf '  Location: https://github.com/nvm-sh/nvm/releases/tag/v8.9.0\r\n' >&2
+exit 0
+EOF
+  chmod 0755 "${WGET_BIN}/wget" || die 'failed to chmod version-signal wget shim'
+  WGET_VSIG_RC=0
+  (
+    set +x
+    run_subshell -e -c '
+      NVM_SH="$1"
+      SHIM_DIR="$2"
+      set -- --no-use
+      . "${NVM_SH}"
+      set --
+      PATH="${SHIM_DIR}:${PATH}"
+      export PATH
+      nvm_has_executable() { [ "${1-}" = "wget" ]; }
+      nvm_get_latest
+    ' _ '../../../nvm.sh' "${WGET_BIN}" >"${TEST_ROOT}/wget-vsig.out" 2>"${TEST_ROOT}/wget-vsig.err"
+  ) || WGET_VSIG_RC=$?
+  [ "${WGET_VSIG_RC}" = '130' ] \
+    || die "expected signal exit 130 from wget --version, got '${WGET_VSIG_RC}'"
+  [ ! -e "${WGET_HIT}" ] || die 'wget download should not run after --version signal exit'
+  [ ! -s "${TEST_ROOT}/wget-vsig.out" ] || die 'expected empty stdout on wget --version signal exit'
+fi
+
+# Nonzero curl exit must discard any partial URL, emit the standard redirect
+# diagnostic, keep stdout empty, and return exit 2 even under `set -e`.
+CURL_HIT="${TEST_ROOT}/curl-hit"
+export CURL_HIT
+rm -f "${CURL_HIT}"
+cat > "${WGET_BIN}/curl" <<'EOF' || die 'failed to write failing curl shim'
+#!/bin/sh
+: > "${CURL_HIT}"
+printf 'https://github.com/nvm-sh/nvm/releases/tag/v8.9.0\n'
+printf 'curl: (22) simulated error\n' >&2
+exit 22
+EOF
+chmod 0755 "${WGET_BIN}/curl" || die 'failed to chmod failing curl shim'
+CURL_RC=0
+(
+  set +x
+  run_subshell -e -c '
+    NVM_SH="$1"
+    SHIM_DIR="$2"
+    set -- --no-use
+    . "${NVM_SH}"
+    set --
+    PATH="${SHIM_DIR}:${PATH}"
+    export PATH
+    nvm_has_executable() { [ "${1-}" = "curl" ]; }
+    nvm_curl_use_compression() { return 1; }
+    nvm_get_latest
+  ' _ '../../../nvm.sh' "${WGET_BIN}" >"${TEST_ROOT}/curl.out" 2>"${TEST_ROOT}/curl.err"
+) || CURL_RC=$?
+[ -f "${CURL_HIT}" ] || die 'failing curl shim was not invoked'
+[ "${CURL_RC}" = '2' ] \
+  || die "expected curl exit 2 under set -e, got '${CURL_RC}'"
+[ ! -s "${TEST_ROOT}/curl.out" ] \
+  || die "expected empty stdout on curl failure, got '$(cat "${TEST_ROOT}/curl.out")'"
+case "$(cat "${TEST_ROOT}/curl.err")" in
+  *'https://latest.nvm.sh did not redirect to the latest release on GitHub'*) ;;
+  *) die "expected redirect diagnostic on curl stderr, got '$(cat "${TEST_ROOT}/curl.err")'" ;;
+esac
+
+# Signal exit (>128) from curl propagates directly without returning a partial
+# URL or turning into exit 2.
+rm -f "${CURL_HIT}"
+cat > "${WGET_BIN}/curl" <<'EOF' || die 'failed to write signal curl shim'
+#!/bin/sh
+: > "${CURL_HIT}"
+printf 'https://github.com/nvm-sh/nvm/releases/tag/v8.9.0\n'
+exit 130
+EOF
+chmod 0755 "${WGET_BIN}/curl" || die 'failed to chmod signal curl shim'
+CURL_SIG_RC=0
+(
+  set +x
+  run_subshell -e -c '
+    NVM_SH="$1"
+    SHIM_DIR="$2"
+    set -- --no-use
+    . "${NVM_SH}"
+    set --
+    PATH="${SHIM_DIR}:${PATH}"
+    export PATH
+    nvm_has_executable() { [ "${1-}" = "curl" ]; }
+    nvm_curl_use_compression() { return 1; }
+    nvm_get_latest
+  ' _ '../../../nvm.sh' "${WGET_BIN}" >"${TEST_ROOT}/curl-sig.out" 2>"${TEST_ROOT}/curl-sig.err"
+) || CURL_SIG_RC=$?
+[ -f "${CURL_HIT}" ] || die 'signal curl shim was not invoked'
+[ "${CURL_SIG_RC}" = '130' ] \
+  || die "expected signal exit 130 from curl, got '${CURL_SIG_RC}'"
+[ ! -s "${TEST_ROOT}/curl-sig.out" ] \
+  || die "expected empty stdout on curl signal exit, got '$(cat "${TEST_ROOT}/curl-sig.out")'"
+[ ! -s "${TEST_ROOT}/curl-sig.err" ] \
+  || die "expected empty stderr on curl signal exit, got '$(cat "${TEST_ROOT}/curl-sig.err")'"
