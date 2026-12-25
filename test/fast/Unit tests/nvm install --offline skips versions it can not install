@@ -1,0 +1,66 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup() { [ -z "${TEST_DIR}" ] || command rm -rf "${TEST_DIR}"; }
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+unset NVM_MIN NVM_ONLY NVM_ONLY_SELECTED NVM_NO_SOURCE_FALLBACK NVM_INSTALL_THIRD_PARTY_HOOK
+unset npm_config_prefix NPM_CONFIG_PREFIX PREFIX
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+export NVM_CACHE_DIR="${TEST_DIR}/cache"
+NVM_DIR="${TEST_DIR}"
+export NVM_DIR
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm_get_os() { nvm_echo linux; }
+nvm_get_arch() { nvm_echo x64; }
+nvm_has_system_node() { return 1; }
+nvm_has_system_iojs() { return 1; }
+nvm_download() {
+  nvm_echo unexpected > "${TEST_DIR}/network-attempted"
+  return 1
+}
+
+cache_archive() {
+  local SLUG
+  SLUG="$(nvm_get_download_slug "${3:-node}" "$1" "$2")" || return $?
+  local CACHE_SUBDIR
+  case "$1" in binary) CACHE_SUBDIR=bin ;; source) CACHE_SUBDIR=src ;; esac
+  command mkdir -p "$(nvm_cache_dir)/${CACHE_SUBDIR}/${SLUG}" \
+    && nvm_echo placeholder > "$(nvm_cache_dir)/${CACHE_SUBDIR}/${SLUG}/${SLUG}.$(nvm_get_artifact_compression "$2")"
+}
+
+# the real offline artifact lookup must succeed before the mocked build or extraction
+install_fake_cached_node() {
+  local TARBALL
+  TARBALL="$(nvm_download_artifact "$1" "$2" std "$3")" || return 1
+  nvm_is_cached_artifact "${TARBALL}" && make_fake_node "$3"
+}
+nvm_install_source() { install_fake_cached_node "$1" source "$3"; }
+nvm_install_binary() { install_fake_cached_node "$1" binary "$3"; }
+nvm_install_npm_if_needed() { return 0; }
+
+assert_install() {
+  local EXPECTED_VERSION
+  EXPECTED_VERSION="$1"
+  shift
+  nvm install --offline "$@" > "${TEST_DIR}/output" 2>&1 \
+    || die "offline install $* failed: $(command cat "${TEST_DIR}/output")"
+  [ "$(nvm current)" = "${EXPECTED_VERSION}" ] \
+    || die "offline install $*: expected ${EXPECTED_VERSION}, got $(nvm current)"
+}
+
+cache_archive source v20.1.0 || die 'could not cache source archive'
+cache_archive binary v20.2.0 || die 'could not cache newer binary archive'
+assert_install v20.1.0 -s -j 1 20
+
+cache_archive binary v22.1.0 || die 'could not cache binary archive'
+cache_archive source v22.2.0 || die 'could not cache newer source archive'
+assert_install v22.1.0 -b 22
+
+[ ! -e "${TEST_DIR}/network-attempted" ] || die 'offline install attempted a download'

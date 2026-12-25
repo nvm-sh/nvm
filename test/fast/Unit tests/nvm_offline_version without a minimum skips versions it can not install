@@ -1,0 +1,72 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup() { [ -z "${TEST_DIR}" ] || command rm -rf "${TEST_DIR}"; }
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+unset NVM_MIN NVM_ONLY NVM_ONLY_SELECTED NVM_NO_SOURCE_FALLBACK NVM_INSTALL_THIRD_PARTY_HOOK
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+export NVM_CACHE_DIR="${TEST_DIR}/cache"
+NVM_DIR="${TEST_DIR}"
+export NVM_DIR
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm_get_os() { nvm_echo linux; }
+nvm_get_arch() { nvm_echo x64; }
+nvm_has_system_node() { return 1; }
+nvm_has_system_iojs() { return 1; }
+nvm_download() {
+  nvm_echo unexpected > "${TEST_DIR}/network-attempted"
+  return 1
+}
+
+cache_archive() {
+  local SLUG
+  SLUG="$(nvm_get_download_slug "${3:-node}" "$1" "$2")" || return $?
+  local CACHE_SUBDIR
+  case "$1" in binary) CACHE_SUBDIR=bin ;; source) CACHE_SUBDIR=src ;; esac
+  command mkdir -p "$(nvm_cache_dir)/${CACHE_SUBDIR}/${SLUG}" \
+    && nvm_echo placeholder > "$(nvm_cache_dir)/${CACHE_SUBDIR}/${SLUG}/${SLUG}.$(nvm_get_artifact_compression "$2")"
+}
+
+assert_offline_version() {
+  local EXPECTED
+  EXPECTED="$1"
+  shift
+  try nvm_offline_version "$@"
+  [ "_${CAPTURED_STDOUT}" = "_${EXPECTED}" ] || die "nvm_offline_version $*: expected >${EXPECTED}<, got >${CAPTURED_STDOUT}<"
+  [ "_${CAPTURED_EXIT_CODE}" = '_0' ] || die "nvm_offline_version $*: expected exit 0, got ${CAPTURED_EXIT_CODE}"
+}
+
+cache_archive source v22.11.0 || die 'could not cache source archive'
+cache_archive binary v22.12.0 || die 'could not cache binary archive'
+
+# the arguments after the empty minimum are: skip binary, skip source
+assert_offline_version v22.12.0 22 '' 0 0
+assert_offline_version v22.11.0 22 '' 1 0
+assert_offline_version v22.12.0 22 '' 0 1
+
+cache_archive source v22.14.0 || die 'could not cache newer source archive'
+assert_offline_version v22.14.0 22 '' 0 0
+assert_offline_version v22.12.0 22 '' 0 1
+
+# a cache directory without its archive can not be installed
+command mkdir -p "$(nvm_cache_dir)/bin/node-v22.15.0-linux-x64" || die 'could not create incomplete cache entry'
+assert_offline_version v22.14.0 22 '' 0 0
+
+# io.js
+cache_archive source v3.3.0 iojs || die 'could not cache io.js source archive'
+cache_archive binary v3.3.1 iojs || die 'could not cache io.js binary archive'
+assert_offline_version iojs-v3.3.1 iojs-v3 '' 0 0
+assert_offline_version iojs-v3.3.0 iojs-v3 '' 1 0
+
+# without an installable candidate, keep the newest cached match, so the caller can report why it fails
+assert_offline_version v22.12.0 22.12 '' 1 0
+assert_offline_version v22.15.0 22.15 '' 0 0
+
+[ ! -e "${TEST_DIR}/network-attempted" ] || die 'unexpected network access'

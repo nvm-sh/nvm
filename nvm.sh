@@ -5565,32 +5565,32 @@ nvm_offline_version() {
     return 0
   fi
 
-  if [ -z "${NVM_MIN_VERSION}" ]; then
-    # Then try cached downloads
-    VERSION="$(nvm_ls_cached "${PATTERN}" | command tail -1)"
-  else
-    # Then the newest cached version that meets the minimum and can be installed
-    local NVM_CANDIDATES
+  # Then the newest cached version that meets the minimum, if there is one, and can be installed
+  local NVM_CANDIDATES
+  if [ -n "${NVM_MIN_VERSION}" ]; then
     NVM_CANDIDATES="$(nvm_offline_cache_candidates "${PATTERN}")"
-    local NVM_CANDIDATE
-    while IFS= read -r NVM_CANDIDATE; do
-      if nvm_is_offline_installable "${NVM_CANDIDATE}" "${3-}" "${4-}"; then
-        nvm_echo "${NVM_CANDIDATE}"
-        return 0
-      fi
-    done <<EOF_CANDIDATES
+  else
+    # without a minimum, aliases do not resolve against the cache
+    NVM_CANDIDATES="$(nvm_ls_cached "${PATTERN}")"
+  fi
+  local NVM_CANDIDATE
+  while IFS= read -r NVM_CANDIDATE; do
+    if nvm_is_offline_installable "${NVM_CANDIDATE}" "${3-}" "${4-}"; then
+      nvm_echo "${NVM_CANDIDATE}"
+      return 0
+    fi
+  done <<EOF_CANDIDATES
 $(nvm_filter_min_versions "${NVM_MIN_VERSION}" "${NVM_CANDIDATES}" | command awk 'NF { v[++n] = $0 } END { while (n) print v[n--] }')
 EOF_CANDIDATES
 
-    # an installed version below the minimum lets the caller explain why it was rejected
-    if [ "_${VERSION}" != '_N/A' ]; then
-      nvm_echo "${VERSION}"
-      return 0
-    fi
-
-    # otherwise, the newest cached match, so the caller can report why it cannot be used
-    VERSION="$(nvm_echo "${NVM_CANDIDATES}" | command tail -1)"
+  # an installed version below the minimum lets the caller explain why it was rejected
+  if [ "_${VERSION}" != '_N/A' ]; then
+    nvm_echo "${VERSION}"
+    return 0
   fi
+
+  # otherwise, the newest cached match, so the caller can report why it cannot be used
+  VERSION="$(nvm_echo "${NVM_CANDIDATES}" | command tail -1)"
 
   if [ -n "${VERSION}" ]; then
     nvm_echo "${VERSION}"
