@@ -1,0 +1,20 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+: nvm.sh
+\. ../../../nvm.sh
+\. ../../common.sh
+
+# Anything that is not a version, an LTS alias, or a user alias cannot be
+# installed, so `nvm which` must not point at `nvm install yogurt` (#4046).
+try_err nvm which yogurt
+[ "_${CAPTURED_EXIT_CODE}" = '_1' ] || die "expected 'nvm which yogurt' to exit with 1, got ${CAPTURED_EXIT_CODE}"
+[ "_${CAPTURED_STDERR}" = '_N/A: version "yogurt" is not a valid version.' ] || die "expected 'nvm which yogurt' to reject the invalid version, got >${CAPTURED_STDERR}<"
+
+try_err nvm which 999
+[ "_${CAPTURED_EXIT_CODE}" = '_1' ] || die "expected 'nvm which 999' to exit with 1, got ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDERR}" in
+  *'N/A: version "v999" is not yet installed.'*'You need to run `nvm install 999` to install and use it.'*) ;;
+  *) die "expected 'nvm which 999' to still suggest installing the version, got >${CAPTURED_STDERR}<" ;;
+esac
