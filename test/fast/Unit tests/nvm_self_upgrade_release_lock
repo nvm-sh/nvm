@@ -1,0 +1,191 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+\. ../../common.sh
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+UP_DIR="${TEST_ROOT}/install"
+LOCK_DIR="${UP_DIR}/.nvm-self-upgrade.lock"
+# Unlock-only mode (DO_ROLLBACK=0) removes lock without restoring backups
+mkdir -p "${LOCK_DIR}/bak" || die 'mkdir failed'
+printf 'orig-sh\n' > "${LOCK_DIR}/bak/nvm.sh" || die 'write bak/nvm.sh failed'
+printf 'new-sh\n' > "${UP_DIR}/nvm.sh" || die 'write nvm.sh failed'
+: > "${LOCK_DIR}/replaced" || die 'write replaced failed'
+nvm_self_upgrade_release_lock "${UP_DIR}" "${LOCK_DIR}" 0 0 \
+  || die 'nvm_self_upgrade_release_lock unlock-only failed'
+[ "$(cat "${UP_DIR}/nvm.sh")" = 'new-sh' ] || die 'DO_ROLLBACK=0 must not overwrite nvm.sh'
+[ ! -e "${LOCK_DIR}" ] || die 'DO_ROLLBACK=0 must remove lock dir'
+
+# Rollback restores backed-up files, removes newly created file without backup, removes lock
+mkdir -p "${LOCK_DIR}/bak" || die 'mkdir failed'
+printf 'orig-sh\n' > "${LOCK_DIR}/bak/nvm.sh" || die 'write bak/nvm.sh failed'
+printf 'orig-exec\n' > "${LOCK_DIR}/bak/nvm-exec" || die 'write bak/nvm-exec failed'
+printf 'new-sh\n' > "${UP_DIR}/nvm.sh" || die 'write nvm.sh failed'
+printf 'new-exec\n' > "${UP_DIR}/nvm-exec" || die 'write nvm-exec failed'
+printf 'new-comp\n' > "${UP_DIR}/bash_completion" || die 'write bash_completion failed'
+: > "${LOCK_DIR}/replaced" || die 'write replaced failed'
+
+nvm_self_upgrade_release_lock "${UP_DIR}" "${LOCK_DIR}" 1 0 \
+  || die 'nvm_self_upgrade_release_lock rollback failed'
+[ "$(cat "${UP_DIR}/nvm.sh")" = 'orig-sh' ] || die 'nvm.sh not restored'
+[ "$(cat "${UP_DIR}/nvm-exec")" = 'orig-exec' ] || die 'nvm-exec not restored'
+[ ! -e "${UP_DIR}/bash_completion" ] || die 'newly created bash_completion not removed'
+[ ! -e "${LOCK_DIR}" ] || die 'lock dir not removed after clean rollback'
+
+# Rollback with DO_RELOAD_SHELL=1 restores nvm.sh and reloads it in current shell
+mkdir -p "${LOCK_DIR}/bak" || die 'mkdir failed'
+cat > "${LOCK_DIR}/bak/nvm.sh" <<'EOF' || die 'write bak reload nvm.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v") nvm_echo '8.0.0' ;;
+  esac
+}
+EOF
+cat > "${UP_DIR}/nvm.sh" <<'EOF' || die 'write new reload nvm.sh failed'
+nvm_echo() { command printf '%s\n' "$*"; }
+nvm() {
+  case "${1-}" in
+    "--version" | "-v") nvm_echo '8.1.0' ;;
+  esac
+}
+EOF
+: > "${LOCK_DIR}/replaced" || die 'write replaced failed'
+(
+  nvm() {
+    case "${1-}" in
+      "--version" | "-v") nvm_echo '8.1.0' ;;
+    esac
+  }
+  nvm_self_upgrade_release_lock "${UP_DIR}" "${LOCK_DIR}" 1 1 || exit 1
+  [ "$(nvm --version)" = '8.0.0' ] || exit 1
+  [ ! -e "${LOCK_DIR}" ] || exit 1
+) || die 'DO_RELOAD_SHELL=1 must restore and reload original nvm.sh'
+
+# Corrupted restored nvm.sh with DO_RELOAD_SHELL=1 must warn, remove lock, and not abort caller shell
+BAD_ORIG_STAGE="${UP_DIR}/.nvm-self-upgrade.stale"
+mkdir -p "${LOCK_DIR}/bak" "${BAD_ORIG_STAGE}" || die 'mkdir bad-orig failed'
+printf '%s\n' "${BAD_ORIG_STAGE}" > "${LOCK_DIR}/stage" || die 'write stage failed'
+printf 'if then (((\n' > "${LOCK_DIR}/bak/nvm.sh" || die 'write broken bak nvm.sh failed'
+printf 'new-sh\n' > "${UP_DIR}/nvm.sh" || die 'write new nvm.sh failed'
+: > "${LOCK_DIR}/replaced" || die 'write replaced failed'
+try_err nvm_self_upgrade_release_lock "${UP_DIR}" "${LOCK_DIR}" 1 1
+[ "${CAPTURED_EXIT_CODE}" = '0' ] || die 'release_lock must survive corrupted restored nvm.sh'
+case "${CAPTURED_STDERR}" in
+  *'restored'*'failed validation'*) ;;
+  *) die "expected validation warning for corrupted restored nvm.sh, got: ${CAPTURED_STDERR}" ;;
+esac
+[ ! -e "${LOCK_DIR}" ] || die 'lock dir must be removed even when restored nvm.sh fails validation'
+[ ! -e "${BAD_ORIG_STAGE}" ] || die 'recorded stale staging dir must be removed during release_lock'
+
+# Restored nvm.sh that calls `exit 0` must fail validation (not exit caller shell),
+# and a malformed `stage` pointing inside the lock dir must not delete backups
+mkdir -p "${LOCK_DIR}/bak" || die 'mkdir exit0 failed'
+printf '%s/bak\n' "${LOCK_DIR}" > "${LOCK_DIR}/stage" || die 'write bad stage failed'
+printf 'exit 0\n' > "${LOCK_DIR}/bak/nvm.sh" || die 'write exit0 bak nvm.sh failed'
+printf 'new-sh\n' > "${UP_DIR}/nvm.sh" || die 'write new nvm.sh failed'
+: > "${LOCK_DIR}/replaced" || die 'write replaced failed'
+EXIT0_SURVIVED="${TEST_ROOT}/exit0-survived"
+rm -f "${EXIT0_SURVIVED}"
+(
+  try_err nvm_self_upgrade_release_lock "${UP_DIR}" "${LOCK_DIR}" 1 1
+  [ "${CAPTURED_EXIT_CODE}" = '0' ] || exit 1
+  case "${CAPTURED_STDERR}" in
+    *'restored'*'failed validation'*) ;;
+    *) exit 1 ;;
+  esac
+  : > "${EXIT0_SURVIVED}"
+) || die 'release_lock must reject restored nvm.sh calling exit 0 without killing caller'
+[ -f "${EXIT0_SURVIVED}" ] || die 'restored nvm.sh calling exit 0 terminated caller shell'
+[ "$(cat "${UP_DIR}/nvm.sh")" = 'exit 0' ] || die 'malformed stage path deleted backups before restore'
+[ ! -e "${LOCK_DIR}" ] || die 'lock dir must be removed after exit-0 backup validation warning'
+
+# Restored nvm.sh passing validation but failing live reload emits recovery warning
+RL_FAIL_MARK="${TEST_ROOT}/rb-live-fail.mark"
+export RL_FAIL_MARK
+rm -f "${RL_FAIL_MARK}"
+mkdir -p "${LOCK_DIR}/bak" || die 'mkdir rb-live-fail failed'
+cat > "${LOCK_DIR}/bak/nvm.sh" <<'EOF' || die 'write rb-live-fail bak nvm.sh failed'
+if [ -f "${RL_FAIL_MARK}" ]; then
+  return 1
+fi
+: > "${RL_FAIL_MARK}"
+EOF
+printf 'new-sh\n' > "${UP_DIR}/nvm.sh" || die 'write new nvm.sh failed'
+: > "${LOCK_DIR}/replaced" || die 'write replaced failed'
+try_err nvm_self_upgrade_release_lock "${UP_DIR}" "${LOCK_DIR}" 1 1
+[ "${CAPTURED_EXIT_CODE}" = '0' ] || die 'release_lock must exit 0 after warning on failed live reload'
+case "${CAPTURED_STDERR}" in
+  *'restored'*'reloading it failed'*) ;;
+  *) die "expected reload failure warning, got: ${CAPTURED_STDERR}" ;;
+esac
+[ ! -e "${LOCK_DIR}" ] || die 'lock dir must be removed after reload failure warning'
+
+# rollback.failed preserves bak dir untouched
+mkdir -p "${LOCK_DIR}/bak" || die 'mkdir failed'
+printf 'keep-bak\n' > "${LOCK_DIR}/bak/nvm.sh" || die 'write bak failed'
+: > "${LOCK_DIR}/replaced" || die 'write replaced failed'
+: > "${LOCK_DIR}/rollback.failed" || die 'write rollback.failed failed'
+nvm_self_upgrade_release_lock "${UP_DIR}" "${LOCK_DIR}" 1 0 \
+  || die 'nvm_self_upgrade_release_lock with rollback.failed failed'
+[ "$(cat "${LOCK_DIR}/bak/nvm.sh")" = 'keep-bak' ] \
+  || die 'rollback.failed backup must not be deleted'
+[ -e "${LOCK_DIR}/rollback.failed" ] \
+  || die 'rollback.failed marker must survive cleanup'
+
+# Interrupted git checkout leaving modified tracked file while HEAD stayed at orig_head emits warning
+if command -v git >/dev/null 2>&1; then
+  GIT_DIR_TEST="${TEST_ROOT}/git-partial"
+  mkdir -p "${GIT_DIR_TEST}" "${TEST_ROOT}/empty-tpl" || die 'mkdir git-partial failed'
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_PREFIX \
+      GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+      GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM \
+      GIT_TEMPLATE_DIR
+    GIT_TEMPLATE_DIR="${TEST_ROOT}/empty-tpl"
+    GIT_CONFIG_GLOBAL=/dev/null
+    GIT_CONFIG_NOSYSTEM=1
+    export GIT_TEMPLATE_DIR GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+    git -C "${GIT_DIR_TEST}" init -q || exit 1
+    git -C "${GIT_DIR_TEST}" config user.name test || exit 1
+    git -C "${GIT_DIR_TEST}" config user.email test@example.com || exit 1
+    printf 'v8.0.0\n' > "${GIT_DIR_TEST}/nvm.sh"
+    git -C "${GIT_DIR_TEST}" add nvm.sh || exit 1
+    git -C "${GIT_DIR_TEST}" commit -q -m 'v8.0.0' || exit 1
+    git -C "${GIT_DIR_TEST}" tag v8.0.0 || exit 1
+    ORIG_OID="$(git -C "${GIT_DIR_TEST}" rev-parse HEAD)" || exit 1
+    printf 'v8.1.0\n' > "${GIT_DIR_TEST}/nvm.sh"
+    git -C "${GIT_DIR_TEST}" add nvm.sh || exit 1
+    git -C "${GIT_DIR_TEST}" commit -q -m 'v8.1.0' || exit 1
+    git -C "${GIT_DIR_TEST}" tag v8.1.0 || exit 1
+    TGT_OID="$(git -C "${GIT_DIR_TEST}" rev-parse HEAD)" || exit 1
+    git -C "${GIT_DIR_TEST}" checkout -q --detach v8.0.0 || exit 1
+    # Simulate partial checkout write before HEAD moved
+    printf 'partial-v8.1.0\n' > "${GIT_DIR_TEST}/nvm.sh" || exit 1
+    G_LOCK="${GIT_DIR_TEST}/.nvm-self-upgrade.lock"
+    mkdir -p "${G_LOCK}" || exit 1
+    printf '%s\n' "${ORIG_OID}" > "${G_LOCK}/git.orig_head" || exit 1
+    printf '%s\n' "${TGT_OID}" > "${G_LOCK}/git.target_head" || exit 1
+    try_err nvm_self_upgrade_release_lock "${GIT_DIR_TEST}" "${G_LOCK}" 1 0
+    case "${CAPTURED_STDERR}" in
+      *'left modified or staged files while HEAD stayed at'*) ;;
+      *) exit 1 ;;
+    esac
+    [ ! -e "${G_LOCK}" ] || exit 1
+  ) || die 'partial git checkout with unchanged HEAD must emit warning diagnostic'
+fi

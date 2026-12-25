@@ -39,6 +39,7 @@
   - [System Version of Node](#system-version-of-node)
   - [Listing Versions](#listing-versions)
   - [Pruning old versions](#pruning-old-versions)
+  - [Upgrading nvm](#upgrading-nvm)
   - [Setting Custom Colors](#setting-custom-colors)
     - [Persisting custom colors](#persisting-custom-colors)
     - [Suppressing colorized output](#suppressing-colorized-output)
@@ -630,6 +631,18 @@ This will uninstall all installed versions except for the latest one within each
 - **Global Modules**: `nvm prune` will warn you if it's about to uninstall a version that contains global npm modules (other than the bundled `npm` and `corepack`).
 - **Preview**: Use `nvm prune --dry-run` to see which versions would be removed, without prompting or deleting anything.
 - **Minor Version Retention**: Use `nvm prune --minor` to keep the latest version of each **minor** release group instead of major.
+
+### Upgrading nvm
+
+To upgrade an existing git or script-based `nvm` installation to the latest release and reload `nvm` in your current shell without changing the active Node.js version, run:
+
+```sh
+nvm self-upgrade
+```
+
+If your currently loaded `nvm` release does not yet include `nvm self-upgrade`, git-based installations can upgrade once using [Manual Upgrade](#manual-upgrade), and script-based installations can re-download `nvm.sh`, `nvm-exec` (marking `nvm-exec` executable with `chmod a+x "$NVM_DIR/nvm-exec"`), and `bash_completion` from a release tag that includes `nvm self-upgrade` and reload `\. "$NVM_DIR/nvm.sh"`; subsequent upgrades can then use `nvm self-upgrade`.
+
+`nvm self-upgrade` requires a writable `$NVM_DIR` where neither `$NVM_DIR` nor `$NVM_DIR/nvm.sh` is a symlink (and for script-based installations, `nvm-exec` and `bash_completion`, when present, must be regular files). For git-based installations, `$NVM_DIR` must also contain a standard writable `.git` directory on a clean detached release tag with an official `nvm-sh/nvm` remote (linked Git worktrees are unsupported and must be upgraded manually; when neither `curl` nor `wget` is available, git-only discovery selects the highest `vMAJOR.MINOR.PATCH` tag from the remote); installations managed by a package manager should be upgraded using that package manager.
 
 ### Setting Custom Colors
 
