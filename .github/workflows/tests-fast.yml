@@ -198,7 +198,8 @@ jobs:
         # the Windows checkout has CRLF line endings
         run: |
           tr -d '\r' < "$(wslpath "${{ github.workspace }}")/.github/scripts/apt-install.sh" > /tmp/apt-install.sh
-          sh /tmp/apt-install.sh git make zsh dash sudo curl wget ca-certificates nodejs npm
+          # Skip optional packages such as node-tap, build-essential and nodejs-doc.
+          sh /tmp/apt-install.sh --no-install-recommends git make zsh dash sudo curl wget ca-certificates nodejs npm
       - name: 'Clone into the WSL filesystem as a non-root user'
         # the Windows checkout shows every file as executable, which urchin would run as tests
         run: |
