@@ -1955,7 +1955,11 @@ nvm_get_colors() {
     5) COLOR=$(nvm_print_color_code "$(echo "$COLORS" | awk '{ print substr($0, 5, 1); }')");;
     6)
       SYS_COLOR=$(nvm_print_color_code "$(echo "$COLORS" | awk '{ print substr($0, 2, 1); }')")
-      COLOR=$(nvm_echo "$SYS_COLOR" | command tr '0;' '1;')
+      # bold form of the system color: `0;30m` becomes `1;30m`
+      COLOR="${SYS_COLOR}"
+      case "${COLOR}" in
+        '0;'*) COLOR="1;${COLOR#'0;'}" ;;
+      esac
       ;;
     *)
       nvm_err "Invalid color index, ${1-}"

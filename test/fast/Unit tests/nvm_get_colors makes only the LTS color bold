@@ -1,0 +1,24 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+# the LTS color is the bold form of the system color: only a leading `0;` becomes `1;`
+check_lts_color () {
+  NVM_COLORS="b${1}gre"
+  export NVM_COLORS
+  OUTPUT="$(nvm_get_colors 2)"
+  [ "_${OUTPUT}" = "_${2}" ] || die "system color for \`${1}\` should be >${2}<; got >${OUTPUT}<"
+  OUTPUT="$(nvm_get_colors 6)"
+  [ "_${OUTPUT}" = "_${3}" ] || die "LTS color for system color \`${1}\` should be >${3}<; got >${OUTPUT}<"
+}
+
+check_lts_color k '0;30m' '1;30m'
+check_lts_color K '1;30m' '1;30m'
+check_lts_color y '0;33m' '1;33m'
+check_lts_color Y '1;33m' '1;33m'
+check_lts_color r '0;31m' '1;31m'
+check_lts_color e '0;37m' '1;37m'
+check_lts_color W '1;37m' '1;37m'
