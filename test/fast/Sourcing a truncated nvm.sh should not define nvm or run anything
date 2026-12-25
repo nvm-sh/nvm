@@ -1,0 +1,34 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+cleanup () { rm -rf "${TEST_DIR-}"; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
+
+# a syntax error ends the subshell in dash, so a trap prints what the file left behind
+what_is_left () {
+  NVM_SH="${1}"
+  (
+    set +x
+    unset NVM_CD_FLAGS
+    NVM_DIR="${TEST_DIR}"
+    trap 'command -v nvm; echo "${NVM_CD_FLAGS+NVM_CD_FLAGS}"' 0
+    set -- --no-use
+    \. "${NVM_SH}" >/dev/null 2>&1
+  )
+}
+
+OUTPUT="$(what_is_left ../../nvm.sh)"
+[ "${OUTPUT}" = 'nvm
+NVM_CD_FLAGS' ] || die "the complete nvm.sh should define nvm and set NVM_CD_FLAGS; got >${OUTPUT}<"
+
+CUTS="$(awk '/^nvm\(\) \{$/ { found = 1; print NR - 1 } found && /^\}$/ { print NR } END { print NR - 1 }' ../../nvm.sh)"
+[ "$(echo "${CUTS}" | wc -l)" -gt 2 ] || die 'could not find where to cut nvm.sh'
+
+for CUT in $(echo "${CUTS}"); do
+  head -n "${CUT}" ../../nvm.sh > "${TEST_DIR}/nvm.sh" || die "could not cut nvm.sh at line ${CUT}"
+  OUTPUT="$(what_is_left "${TEST_DIR}/nvm.sh")"
+  [ -z "${OUTPUT}" ] || die "nvm.sh cut at line ${CUT} left >${OUTPUT}<"
+done

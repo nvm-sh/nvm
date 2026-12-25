@@ -8,7 +8,6 @@
 
 # "local" warning, quote expansion warning, sed warning, `local` warning
 # shellcheck disable=SC2039,SC2016,SC2001,SC3043
-{ # this ensures the entire script is downloaded #
 
 nvm_is_zsh() {
   [ -n "${ZSH_VERSION-}" ]
@@ -908,64 +907,6 @@ nvm_install_latest_npm() {
   fi || return $?
   nvm_echo "* npm upgraded to: v$(nvm_npm --version 2>/dev/null)"
 }
-
-# Make zsh glob matching behave same as bash
-# This fixes the "zsh: no matches found" errors
-if [ -z "${NVM_CD_FLAGS-}" ]; then
-  export NVM_CD_FLAGS=''
-fi
-if nvm_is_zsh; then
-  NVM_CD_FLAGS="-q"
-fi
-
-# Auto detect the NVM_DIR when not set
-if [ -z "${NVM_DIR-}" ]; then
-  NVM_SCRIPT_SOURCE=''
-  # shellcheck disable=SC2128
-  if [ -n "${BASH_SOURCE-}" ]; then
-    NVM_SCRIPT_SOURCE="${BASH_SOURCE}"
-  elif nvm_is_zsh; then
-    # `%x` names the file being sourced even when `$0` does not, eg under `emulate sh`
-    eval 'NVM_SCRIPT_SOURCE="${(%):-%x}"'
-  elif [ -n "${KSH_VERSION-}" ] && (eval ': "${.sh.file}"') 2>/dev/null; then
-    # only ksh93 has `.sh.file`; other shells abort on the syntax, so it is probed in a subshell first
-    eval 'NVM_SCRIPT_SOURCE="${.sh.file}"'
-  fi
-  if [ -n "${NVM_SCRIPT_SOURCE}" ] && [ -f "${NVM_SCRIPT_SOURCE}" ]; then
-    # shellcheck disable=SC2086
-    NVM_DIR="$(nvm_cd ${NVM_CD_FLAGS} "$(dirname "${NVM_SCRIPT_SOURCE}")" >/dev/null && \pwd)"
-  else
-    # other shells (eg, dash) cannot tell where a sourced file lives (`$0` names the shell or the calling script),
-    # and a file sourced from a pipe (eg, `/dev/fd/63`) has no directory, so use the default install location, as `install.sh` does
-    if [ -n "${XDG_CONFIG_HOME-}" ]; then
-      NVM_DIR="${XDG_CONFIG_HOME}/nvm"
-    else
-      NVM_DIR="${HOME-}/.nvm"
-    fi
-    if [ -f "${NVM_DIR}/nvm.sh" ]; then
-      # shellcheck disable=SC2086
-      NVM_DIR="$(nvm_cd ${NVM_CD_FLAGS} "${NVM_DIR}" >/dev/null && \pwd)"
-    else
-      NVM_DIR=''
-    fi
-  fi
-  if [ -z "${NVM_DIR}" ]; then
-    unset NVM_DIR NVM_SCRIPT_SOURCE 2>/dev/null
-    nvm_err 'nvm: unable to detect $NVM_DIR; set it to the directory containing nvm.sh before sourcing it'
-    return 1
-  fi
-  export NVM_DIR
-else
-  # https://unix.stackexchange.com/a/198289
-  case $NVM_DIR in
-    *[!/]*/)
-      NVM_DIR="${NVM_DIR%"${NVM_DIR##*[!/]}"}"
-      export NVM_DIR
-      nvm_err "Warning: \$NVM_DIR should not have trailing slashes"
-    ;;
-  esac
-fi
-unset NVM_SCRIPT_SOURCE 2>/dev/null
 
 # Walks parent paths without subshells, comparing names literally before checking
 # filesystem identity to account for case-insensitive paths and directory symlinks.
@@ -5599,6 +5540,67 @@ EOF_CANDIDATES
   nvm_echo 'N/A'
   return 3
 }
+
+# zsh takes quadratic time to parse many functions in one group, so this only wraps `nvm` and the code that runs
+{ # this ensures the entire script is downloaded #
+
+# Make zsh glob matching behave same as bash
+# This fixes the "zsh: no matches found" errors
+if [ -z "${NVM_CD_FLAGS-}" ]; then
+  export NVM_CD_FLAGS=''
+fi
+if nvm_is_zsh; then
+  NVM_CD_FLAGS="-q"
+fi
+
+# Auto detect the NVM_DIR when not set
+if [ -z "${NVM_DIR-}" ]; then
+  NVM_SCRIPT_SOURCE=''
+  # shellcheck disable=SC2128
+  if [ -n "${BASH_SOURCE-}" ]; then
+    NVM_SCRIPT_SOURCE="${BASH_SOURCE}"
+  elif nvm_is_zsh; then
+    # `%x` names the file being sourced even when `$0` does not, eg under `emulate sh`
+    eval 'NVM_SCRIPT_SOURCE="${(%):-%x}"'
+  elif [ -n "${KSH_VERSION-}" ] && (eval ': "${.sh.file}"') 2>/dev/null; then
+    # only ksh93 has `.sh.file`; other shells abort on the syntax, so it is probed in a subshell first
+    eval 'NVM_SCRIPT_SOURCE="${.sh.file}"'
+  fi
+  if [ -n "${NVM_SCRIPT_SOURCE}" ] && [ -f "${NVM_SCRIPT_SOURCE}" ]; then
+    # shellcheck disable=SC2086
+    NVM_DIR="$(nvm_cd ${NVM_CD_FLAGS} "$(dirname "${NVM_SCRIPT_SOURCE}")" >/dev/null && \pwd)"
+  else
+    # other shells (eg, dash) cannot tell where a sourced file lives (`$0` names the shell or the calling script),
+    # and a file sourced from a pipe (eg, `/dev/fd/63`) has no directory, so use the default install location, as `install.sh` does
+    if [ -n "${XDG_CONFIG_HOME-}" ]; then
+      NVM_DIR="${XDG_CONFIG_HOME}/nvm"
+    else
+      NVM_DIR="${HOME-}/.nvm"
+    fi
+    if [ -f "${NVM_DIR}/nvm.sh" ]; then
+      # shellcheck disable=SC2086
+      NVM_DIR="$(nvm_cd ${NVM_CD_FLAGS} "${NVM_DIR}" >/dev/null && \pwd)"
+    else
+      NVM_DIR=''
+    fi
+  fi
+  if [ -z "${NVM_DIR}" ]; then
+    unset NVM_DIR NVM_SCRIPT_SOURCE 2>/dev/null
+    nvm_err 'nvm: unable to detect $NVM_DIR; set it to the directory containing nvm.sh before sourcing it'
+    return 1
+  fi
+  export NVM_DIR
+else
+  # https://unix.stackexchange.com/a/198289
+  case $NVM_DIR in
+    *[!/]*/)
+      NVM_DIR="${NVM_DIR%"${NVM_DIR##*[!/]}"}"
+      export NVM_DIR
+      nvm_err "Warning: \$NVM_DIR should not have trailing slashes"
+    ;;
+  esac
+fi
+unset NVM_SCRIPT_SOURCE 2>/dev/null
 
 nvm() {
   if [ "$#" -lt 1 ]; then
