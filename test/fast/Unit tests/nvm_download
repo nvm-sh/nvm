@@ -1,10 +1,9 @@
 #!/bin/sh
 
 cleanup () {
-  unset -f die cleanup
-  docker rm -f httpbin >/dev/null 2>&1 || true
+  docker rm -f "${httpbin_id}" >/dev/null 2>&1 || true
 }
-die () { echo "$@" ; cleanup ; exit 1; }
+die () { echo "$@" ; exit 1; }
 
 : nvm.sh
 \. ../../../nvm.sh
@@ -21,12 +20,29 @@ nvm_download "https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh" >/de
 # skip (rather than fail) if the image cannot be pulled or run, so a transient
 # Docker registry outage does not fail the suite
 httpbin_pulled=0
-for i in 1 2 3 4 5; do
-  if docker pull kennethreitz/httpbin; then httpbin_pulled=1; break; fi
-  echo "docker pull httpbin failed, attempt $i/5"
-  sleep $((i * 5))
-done
-if [ "${httpbin_pulled}" = 1 ] && SHELL=bash docker run -d --name httpbin -p 80:80 kennethreitz/httpbin; then
+if ! command -v docker >/dev/null 2>&1; then
+  echo 'Docker CLI not found'
+else
+  for i in 1 2 3 4 5; do
+    if docker pull kennethreitz/httpbin; then
+      httpbin_pulled=1
+      break
+    fi
+    echo "docker pull httpbin failed, attempt $i/5"
+    if [ "$i" -eq 1 ] && ! docker info >/dev/null 2>&1; then
+      echo 'docker info failed, skipping further pull attempts'
+      break
+    fi
+    if [ "$i" -lt 5 ]; then
+      sleep $((i * 5))
+    fi
+  done
+fi
+# Keep the container ID for cleanup even if starting it fails.
+if [ "${httpbin_pulled}" = 1 ] &&
+  httpbin_id="$(SHELL=bash docker create -p 80:80 kennethreitz/httpbin)" &&
+  trap cleanup 0 &&
+  SHELL=bash docker start "${httpbin_id}"; then
   sleep 1 # wait for httpbin to start
   # nvm_download should pass when calling with auth header
   NVM_NODEJS_ORG_MIRROR="http://127.0.0.1" NVM_AUTH_HEADER="Bearer test-token" nvm_download "http://127.0.0.1/bearer" > /dev/null || die 'nvm_download with auth header should send correctly'
@@ -38,5 +54,3 @@ fi
 
 # ensure quoted extra args remain quoted
 nvm_download "https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh" -o "; die quoted-command-not-quoted" || die 'command failed'
-
-cleanup
