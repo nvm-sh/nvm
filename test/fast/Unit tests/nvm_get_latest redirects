@@ -1,0 +1,86 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+cleanup () { rm -rf "${TEST_DIR-}"; }
+trap cleanup 0
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+
+set +x
+
+TEST_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
+export TEST_DIR
+
+# `command curl` bypasses functions, so the mocks are executables on the PATH; each prints a canned response
+cat > "${TEST_DIR}/curl" <<'MOCK' || die 'could not create the curl mock'
+#!/bin/sh
+cat "${TEST_DIR}/response"
+exit "$(cat "${TEST_DIR}/status")"
+MOCK
+cat > "${TEST_DIR}/wget" <<'MOCK' || die 'could not create the wget mock'
+#!/bin/sh
+for ARG in "$@"; do
+  case "${ARG}" in
+    --*) echo "unrecognized option: ${ARG}" >&2; exit 1 ;;
+  esac
+done
+cat "${TEST_DIR}/response" >&2
+exit "$(cat "${TEST_DIR}/status")"
+MOCK
+chmod +x "${TEST_DIR}/curl" "${TEST_DIR}/wget" || die 'could not make the mocks executable'
+PATH="${TEST_DIR}:${PATH}"
+export PATH
+
+nvm_has_executable () { [ "${1}" = "${TOOL}" ]; }
+nvm_curl_use_compression () { return 1; }
+
+LATEST='https://github.com/nvm-sh/nvm/releases/latest'
+TAG='https://github.com/nvm-sh/nvm/releases/tag/v8.1.0'
+
+# usage: check <description> <tool> <tool's exit status> <response, as a printf format> <expected version, or empty for a failure>
+check () {
+  TOOL="${2}"
+  echo "${3}" > "${TEST_DIR}/status"
+  # shellcheck disable=SC2059
+  printf "${4}" > "${TEST_DIR}/response"
+  # `set -e` must not skip the diagnostic; it is ignored in a condition, so this can not be one
+  OUTPUT="$(set -e; nvm_get_latest 2>"${TEST_DIR}/stderr")"
+  EXIT_CODE=$?
+  if [ -n "${5}" ]; then
+    [ "${EXIT_CODE}" = 0 ] || die "${2}: ${1}: expected success, got ${EXIT_CODE}: $(cat "${TEST_DIR}/stderr")"
+  else
+    [ "${EXIT_CODE}" = 2 ] || die "${2}: ${1}: expected exit code 2, got ${EXIT_CODE}, with output >${OUTPUT}<"
+    grep -qF 'https://latest.nvm.sh did not redirect to the latest release on GitHub' "${TEST_DIR}/stderr" \
+      || die "${2}: ${1}: wrong error: >$(cat "${TEST_DIR}/stderr")<"
+  fi
+  [ "${OUTPUT}" = "${5}" ] || die "${2}: ${1}: expected >${5}<, got >${OUTPUT}<"
+}
+
+check 'redirects to a release' curl 0 "${TAG}\n" 'v8.1.0'
+check 'fails on the release page itself' curl 56 "${TAG}\n" 'v8.1.0'
+check 'an HTTP error stops the redirects' curl 0 "${LATEST}\n" ''
+check 'fails partway through the redirects' curl 28 "${LATEST}\n" ''
+check 'a page under a release' curl 0 "${TAG}/notes\n" ''
+check 'a trailing slash' curl 0 "${TAG}/\n" ''
+check 'a tag that is not a version' curl 0 'https://github.com/nvm-sh/nvm/releases/tag/latest\n' ''
+check 'another site' curl 0 'https://example.com/nvm-sh/nvm/releases/tag/v8.1.0\n' ''
+check 'only a version' curl 0 'v8.1.0\n' ''
+check 'can not connect' curl 6 'https://latest.nvm.sh/\n' ''
+
+# a BusyBox shell can run its own wget, whatever is on the PATH
+if [ "$(command -v wget)" = "${TEST_DIR}/wget" ]; then
+  FIRST="  HTTP/1.1 301 Moved Permanently\n  Location: ${LATEST}\n"
+  check 'redirects to a release' wget 0 "${FIRST}  HTTP/1.1 302 Found\n  Location: ${TAG}\n  HTTP/1.1 200 OK\n" 'v8.1.0'
+  check 'lowercase, with no space, and CRLF' wget 0 "location:${LATEST}\r\nlocation:${TAG}\r\n" 'v8.1.0'
+  check 'uppercase, after non-ASCII output' wget 0 "Saving to: \342\200\230/dev/null\342\200\231 \377\n  LOCATION: ${TAG}\n" 'v8.1.0'
+  check 'followed by a note' wget 0 "Location: ${TAG} [following]\n" 'v8.1.0'
+  check 'another header that ends in location' wget 0 "  Location: ${TAG}\n  Content-Location: https://example.com/\n" 'v8.1.0'
+  check 'fails on the release page itself' wget 8 "${FIRST}  Location: ${TAG}\n  HTTP/1.1 503 Service Unavailable\n" 'v8.1.0'
+  check 'fails partway through the redirects' wget 8 "${FIRST}  HTTP/1.1 503 Service Unavailable\n" ''
+  check 'a relative redirect' wget 8 'Location: v8.1.0\n' ''
+  check 'can not connect' wget 4 'wget: unable to resolve host address\n' ''
+fi

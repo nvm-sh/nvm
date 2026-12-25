@@ -192,18 +192,28 @@ nvm_get_latest() {
     if nvm_curl_use_compression; then
       CURL_COMPRESSED_FLAG="--compressed"
     fi
-    NVM_LATEST_URL="$(command curl -q ${CURL_COMPRESSED_FLAG:-} -w "%{url_effective}\\n" -L -s -S https://latest.nvm.sh -o /dev/null)"
+    NVM_LATEST_URL="$(command curl -q ${CURL_COMPRESSED_FLAG:-} -w "%{url_effective}\\n" -L -s -S https://latest.nvm.sh -o /dev/null)" || :
   elif nvm_has_executable "wget"; then
-    NVM_LATEST_URL="$(command wget -q https://latest.nvm.sh --server-response -O /dev/null 2>&1 | command awk '/^  Location: /{DEST=$2} END{ print DEST }')"
+    # some BusyBox builds of wget lack `--server-response`; header names are case-insensitive, and the space after the colon is optional
+    NVM_LATEST_URL="$(command wget -q -S -O /dev/null https://latest.nvm.sh 2>&1 | LC_ALL=C command awk '
+      tolower($0) ~ /^[ \t]*location:/ { sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t\r].*$/, ""); DEST = $0 }
+      END { print DEST }
+    ')" || :
   else
     nvm_err 'nvm needs curl or wget to proceed.'
     return 1
   fi
-  if [ -z "${NVM_LATEST_URL}" ]; then
-    nvm_err "https://latest.nvm.sh did not redirect to the latest release on GitHub"
-    return 2
-  fi
-  nvm_echo "${NVM_LATEST_URL##*/}"
+  # a failed request can stop partway through the redirects, and curl succeeds even on an HTTP error, so check where they led
+  # the repo's owner is not checked, so that this still works if the repo moves
+  case "${NVM_LATEST_URL}" in
+    https://github.com/*/releases/tag/*/*) ;; # a page under a release
+    https://github.com/*/releases/tag/v[0-9]*)
+      nvm_echo "${NVM_LATEST_URL##*/}"
+      return 0
+    ;;
+  esac
+  nvm_err "https://latest.nvm.sh did not redirect to the latest release on GitHub"
+  return 2
 }
 
 # Every argument is passed through as a literal argv element so that untrusted,
