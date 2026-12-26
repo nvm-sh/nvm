@@ -141,6 +141,17 @@ Eg: `curl ... | NVM_DIR="path/to/nvm"`. Ensure that the `NVM_DIR` does not conta
 
 - You can instruct the installer to not edit your shell config (for example if you already get completions via a [zsh nvm plugin](https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/nvm)) by setting `PROFILE=/dev/null` before running the `install.sh` script. Here's an example one-line command to do that: `PROFILE=/dev/null bash -c 'curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash'`
 
+- In unattended installs, download the script to a file first instead of piping it straight into `bash`. A failed download can otherwise go unnoticed: an HTTP error page gets fed to `bash`, and a `curl` that writes nothing still leaves the pipeline with a successful exit status. This variant fails on a failed transfer, rejects an empty or unparsable script, and removes the temporary file when it is done:
+
+```sh
+(
+  file=$(mktemp) || exit 1
+  trap 'rm -f "$file"' EXIT
+  curl -fsSL --retry 2 -o "$file" https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh &&
+    test -s "$file" && bash -n "$file" && bash "$file"
+)
+```
+
 #### Installing in Docker
 
 When invoking bash as a non-interactive shell, like in a [Docker](https://www.docker.com) container, none of the regular profile files are sourced. In order to use `nvm`, `node`, and [`npm`](https://www.npmjs.com) like normal, you can instead specify the special `BASH_ENV` variable, which bash sources when invoked non-interactively.
