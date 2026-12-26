@@ -1,0 +1,28 @@
+#!/bin/sh
+
+die() { echo "$@" >&2; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die "could not source nvm.sh"
+
+NEW_DIR="${NVM_DIR}/versions/node/v22.0.0"
+
+# No entry is an nvm bin directory. The next entry must stay separate.
+for ORIGINAL in "${NVM_DIR}/tools:/bin" "${NVM_DIR}/versions/node:/usr/bin" "${NVM_DIR}/versions/node/v18.0.0:/bin"; do
+  RESULT="$(nvm_change_path "${ORIGINAL}" "/bin" "${NEW_DIR}")" || die "could not change ${ORIGINAL}"
+  [ "${RESULT}" = "${NEW_DIR}/bin:${ORIGINAL}" ] || die "expected ${NEW_DIR}/bin:${ORIGINAL}, got ${RESULT}"
+done
+
+# A similarly named entry before a real version directory is not part of it.
+ORIGINAL="${NVM_DIR}/tools:local/bin:${NVM_DIR}/versions/node/v18.0.0/bin:/usr/bin"
+EXPECTED="${NVM_DIR}/tools:local/bin:${NEW_DIR}/bin:/usr/bin"
+RESULT="$(nvm_change_path "${ORIGINAL}" "/bin" "${NEW_DIR}")" || die "could not change PATH"
+[ "${RESULT}" = "${EXPECTED}" ] || die "expected ${EXPECTED}, got ${RESULT}"
+
+# Replace only the actual version directory, keeping empty entries as well.
+for TEST_PREFIX in "${NVM_DIR}/docs::/share/man" "${NVM_DIR}/versions/node:/opt/share/man"; do
+  ORIGINAL="${TEST_PREFIX}::${NVM_DIR}/versions/node/v18.0.0/share/man:"
+  EXPECTED="${TEST_PREFIX}::${NEW_DIR}/share/man:"
+  RESULT="$(nvm_change_path "${ORIGINAL}" "/share/man" "${NEW_DIR}")" || die "could not change MANPATH"
+  [ "${RESULT}" = "${EXPECTED}" ] || die "expected ${EXPECTED}, got ${RESULT}"
+done

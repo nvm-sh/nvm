@@ -1872,8 +1872,8 @@ nvm_change_path() {
   NVM_DIR_RE="$(nvm_echo "${NVM_DIR}" | command sed 's/[][\.*^$+?(){}|]/\\&/g')"
   # if the initial path doesn’t contain an nvm path, prepend the supplementary
   # path
-  if ! nvm_echo "${1-}" | nvm_grep -Eq "${NVM_DIR_RE}/[^/]*${2-}" \
-    && ! nvm_echo "${1-}" | nvm_grep -Eq "${NVM_DIR_RE}/versions/[^/]*/[^/]*${2-}"; then
+  if ! nvm_echo "${1-}" | nvm_grep -Eq "${NVM_DIR_RE}/[^/:]*${2-}" \
+    && ! nvm_echo "${1-}" | nvm_grep -Eq "${NVM_DIR_RE}/versions/[^/:]*/[^/:]*${2-}"; then
     nvm_echo "${3-}${2-}:${1-}"
   # if the initial path contains BOTH an nvm path (checked for above) and
   # the first nvm path is preceded by a system binary path, just prepend the
@@ -1891,8 +1891,8 @@ nvm_change_path() {
     local NVM_NEW_DIR_SED
     NVM_NEW_DIR_SED="$(nvm_echo "${3-}" | command sed 's/[\&#]/\\&/g')"
     nvm_echo "${1-}" | command sed -E \
-      -e "s#${NVM_DIR_SED}/[^/]*${2-}[^:]*#${NVM_NEW_DIR_SED}${2-}#" \
-      -e "s#${NVM_DIR_SED}/versions/[^/]*/[^/]*${2-}[^:]*#${NVM_NEW_DIR_SED}${2-}#"
+      -e "s#${NVM_DIR_SED}/[^/:]*${2-}[^:]*#${NVM_NEW_DIR_SED}${2-}#" \
+      -e "s#${NVM_DIR_SED}/versions/[^/:]*/[^/:]*${2-}[^:]*#${NVM_NEW_DIR_SED}${2-}#"
   fi
 }
 
