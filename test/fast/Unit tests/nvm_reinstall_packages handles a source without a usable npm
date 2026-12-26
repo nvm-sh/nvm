@@ -1,0 +1,109 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TEST_DIR}/nvm"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+HOME="${TEST_DIR}/home"
+export NVM_DIR NVM_CACHE_DIR HOME
+mkdir -p "${NVM_DIR}/alias" "${HOME}" "${TEST_DIR}/project" || die 'could not create fixture directories'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG NVM_SYMLINK_CURRENT NVM_MIN NVM_INSTALL_THIRD_PARTY_HOOK NVM_NO_SOURCE_FALLBACK
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+cd "${TEST_DIR}/project" || die 'could not enter test project'
+
+SOURCE='v20.0.0'
+INSTALLED='v22.0.0'
+FRESH='v24.0.0'
+
+make_npm () {
+  printf '%s\n' '#!/bin/sh' "$2" > "$(nvm_version_path "$1")/bin/npm" \
+    && chmod +x "$(nvm_version_path "$1")/bin/npm"
+}
+
+# the host may have an npm on its PATH, so only find and run the active version's
+nvm_has() {
+  if [ "$1" = npm ]; then
+    [ -x "${NVM_BIN-}/npm" ]
+  else
+    command -v "$1" >/dev/null 2>&1
+  fi
+}
+npm() {
+  [ -x "${NVM_BIN-}/npm" ] || return 127
+  "${NVM_BIN}/npm" "$@"
+}
+nvm_die_on_prefix() { return 0; }
+nvm_find_nvmrc() { :; }
+nvm_has_executable() { [ "$1" = curl ]; }
+nvm_download() { nvm_err 'unexpected download'; return 1; }
+nvm_remote_version() { nvm_echo "$1"; }
+nvm_binary_available() { return 0; }
+nvm_install_binary() { make_fake_node "$3" && make_npm "$3" 'exit 0'; }
+nvm_install_source() { return 1; }
+
+for VERSION in "${SOURCE}" "${INSTALLED}"; do
+  make_fake_node "${VERSION}" || die "fake node ${VERSION} could not be made"
+done
+make_npm "${INSTALLED}" 'exit 0' || die 'could not make the target npm'
+
+# usage: reset_state <missing|broken>
+reset_state () {
+  rm -rf .nvmrc "${NVM_DIR}/alias/migrated" "$(nvm_version_path "${FRESH}")" "$(nvm_version_path "${SOURCE}")/bin/npm" || die 'could not reset state'
+  if [ "$1" = broken ]; then
+    make_npm "${SOURCE}" 'echo "npm diagnostic" >&2; exit 1' || die 'could not make the broken npm'
+  fi
+  nvm use --silent "${INSTALLED}" || die 'could not activate the installed version'
+}
+
+# usage: run <command> [args...]
+run () {
+  STATUS=0
+  "$@" > "${TEST_DIR}/out" 2> "${TEST_DIR}/err" || STATUS=$?
+  OUTPUT="$(cat "${TEST_DIR}/out" "${TEST_DIR}/err")"
+}
+
+for COMMAND in reinstall-packages copy-packages; do
+  reset_state missing
+  run nvm "${COMMAND}" "${SOURCE}"
+  [ "${STATUS}" = 5 ] || die "${COMMAND} without npm: expected 5, got ${STATUS}: ${OUTPUT}"
+  [ "$(cat "${TEST_DIR}/err")" = "npm is not available in ${SOURCE}, so its global packages can not be reinstalled." ] || die "${COMMAND} without npm: unexpected output: ${OUTPUT}"
+
+  reset_state broken
+  run nvm "${COMMAND}" "${SOURCE}"
+  [ "${STATUS}" = 1 ] || die "${COMMAND} with a broken npm: expected 1, got ${STATUS}: ${OUTPUT}"
+done
+
+for TARGET in "${INSTALLED}" "${FRESH}"; do
+  reset_state missing
+  run nvm install --skip-default-packages --save --alias=migrated --reinstall-packages-from="${SOURCE}" "${TARGET}"
+  [ "${STATUS}" = 0 ] || die "install ${TARGET} without npm: expected 0, got ${STATUS}: ${OUTPUT}"
+  case "${OUTPUT}" in
+    *"npm is not available in ${SOURCE}, so there are no global packages to reinstall."*) ;;
+    *) die "install ${TARGET} without npm: missing explanation: ${OUTPUT}" ;;
+  esac
+  [ "$(nvm current)" = "${TARGET}" ] || die "install ${TARGET} without npm: wrong active version"
+  [ "$(cat .nvmrc)" = "${TARGET}" ] || die "install ${TARGET} without npm: .nvmrc was not written"
+  [ "$(cat "${NVM_DIR}/alias/migrated")" = "${TARGET}" ] || die "install ${TARGET} without npm: the alias was not created"
+
+  reset_state broken
+  run nvm install --skip-default-packages --save --alias=migrated --reinstall-packages-from="${SOURCE}" "${TARGET}"
+  [ "${STATUS}" = 1 ] || die "install ${TARGET} with a broken npm: expected 1, got ${STATUS}: ${OUTPUT}"
+  case "${OUTPUT}" in
+    *"Failed listing global packages from ${SOURCE}."*) ;;
+    *) die "install ${TARGET} with a broken npm: missing diagnostic: ${OUTPUT}" ;;
+  esac
+  [ ! -e .nvmrc ] || die "install ${TARGET} with a broken npm: .nvmrc was written"
+  [ ! -e "${NVM_DIR}/alias/migrated" ] || die "install ${TARGET} with a broken npm: the alias was created"
+done

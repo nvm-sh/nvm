@@ -1,0 +1,71 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm_is_version_installed() { [ "$1" = v20.0.0 ]; }
+nvm_use_resolved_version() { return 0; }
+nvm() { return 0; }
+npm() {
+  printf '%s\n' "$*" >> "${TEST_DIR}/calls" || return 2
+  echo 'npm diagnostic' >&2
+  printf '%s' "${LIST_OUTPUT}"
+  return "${LIST_STATUS}"
+}
+
+check_list() {
+  LIST_STATUS="$1"
+  LIST_OUTPUT="$2"
+  : > "${TEST_DIR}/calls" || die 'could not reset npm calls'
+  STATUS=0
+  nvm_npm_global_modules "$3" --resolved > "${TEST_DIR}/out" 2> "${TEST_DIR}/err" || STATUS=$?
+  [ "$(cat "${TEST_DIR}/calls")" = 'list -g --depth=0' ] || die 'expected exactly one npm list'
+  [ "${STATUS}" = "$4" ] || die "npm list from $3: expected status $4, got ${STATUS}"
+  if [ "$4" = 0 ]; then
+    [ "$(cat "${TEST_DIR}/out")" = "$5" ] || die "expected >$5<, got >$(cat "${TEST_DIR}/out")<"
+    [ ! -s "${TEST_DIR}/err" ] || die 'unexpected listing diagnostic'
+  else
+    [ ! -s "${TEST_DIR}/out" ] || die 'failed listing emitted a package list'
+    [ "$(cat "${TEST_DIR}/err")" = "Failed listing global packages from $3.
+To see why, run \`nvm exec $3 npm list -g --depth=0\`." ] || die 'wrong listing diagnostic'
+  fi
+}
+
+set +x
+check_list 1 '' v20.0.0 1
+check_list 127 '' system 1
+check_list 0 '' v20.0.0 0 ' //// '
+check_list 0 '/fake/lib
+- (empty)
+' v20.0.0 0 ' //// '
+check_list 1 '/fake/lib
+' v20.0.0 0 ' //// '
+check_list 1 '/fake/lib
+- npm@10.0.0
+- corepack@0.20.0
+' v20.0.0 0 ' //// '
+check_list 1 '/fake/lib
+- linked@1.0.0 -> /a linked package
+' v20.0.0 0 ' //// /a linked package'
+
+# shellcheck disable=SC3040
+if (set -o pipefail) 2>/dev/null; then
+  # shellcheck disable=SC3040
+  set -o pipefail
+  check_list 1 '' v20.0.0 1
+  check_list 1 '/fake/lib
+- example@1.0.0
+' v20.0.0 0 'example@1.0.0 //// '
+fi
