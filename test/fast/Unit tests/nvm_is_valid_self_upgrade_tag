@@ -1,0 +1,24 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+
+for GOOD in v0.0.0 v0.40.0 v0.41.0 v1.2.3 v10.20.30; do
+  nvm_is_valid_self_upgrade_tag "${GOOD}" \
+    || die "expected valid release tag: ${GOOD}"
+done
+
+for BAD in '' '0.40.0' 'v0.40' 'v0.40.0-rc.1' 'v0.40.0.1' '../v0.40.0' 'v0.40.x' 'v0.40.0 extra' \
+  'v01.0.0' 'v0.042.0' 'v0.42.00'; do
+  ! nvm_is_valid_self_upgrade_tag "${BAD}" \
+    || die "expected invalid tag to be rejected: ${BAD}"
+done
+
+# Non-ASCII digits (e.g. UTF-8 fullwidth 3) must be rejected even under UTF-8 locales
+NONASCII_TAG="$(printf 'v0.\357\274\2239.0')"
+! LC_ALL=en_US.UTF-8 nvm_is_valid_self_upgrade_tag "${NONASCII_TAG}" \
+  || die 'expected non-ASCII digit tag to be rejected'

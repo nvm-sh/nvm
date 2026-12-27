@@ -1,0 +1,62 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+UP_DIR="${TEST_ROOT}/install"
+LOCK_DIR="${UP_DIR}/.nvm-self-upgrade.lock"
+mkdir -p "${LOCK_DIR}/bak" || die 'mkdir failed'
+printf 'orig-sh\n' > "${LOCK_DIR}/bak/nvm.sh" || die 'write bak/nvm.sh failed'
+printf 'orig-exec\n' > "${LOCK_DIR}/bak/nvm-exec" || die 'write bak/nvm-exec failed'
+printf 'new-sh\n' > "${UP_DIR}/nvm.sh" || die 'write nvm.sh failed'
+printf 'new-exec\n' > "${UP_DIR}/nvm-exec" || die 'write nvm-exec failed'
+printf 'new-comp\n' > "${UP_DIR}/bash_completion" || die 'write bash_completion failed'
+
+# Restores backed-up files while keeping bak/ intact, and removes newly created file without backup
+nvm_self_upgrade_restore_files "${UP_DIR}" "${LOCK_DIR}" nvm-exec bash_completion nvm.sh \
+  || die 'nvm_self_upgrade_restore_files failed on valid restore'
+[ "$(cat "${UP_DIR}/nvm.sh")" = 'orig-sh' ] || die 'nvm.sh not restored'
+[ "$(cat "${UP_DIR}/nvm-exec")" = 'orig-exec' ] || die 'nvm-exec not restored'
+[ ! -e "${UP_DIR}/bash_completion" ] || die 'newly created bash_completion not removed'
+[ "$(cat "${LOCK_DIR}/bak/nvm.sh")" = 'orig-sh' ] || die 'bak/nvm.sh must remain intact for retries'
+[ ! -e "${LOCK_DIR}/.restore.nvm.sh" ] || die 'temp restore file left behind'
+
+# Fails and preserves non-regular targets (symlink / directory, with or without backup) untouched
+printf 'new-exec-2\n' > "${UP_DIR}/nvm-exec" || die 'write nvm-exec failed'
+rm -f "${UP_DIR}/nvm.sh" || die 'rm nvm.sh failed'
+ln -s "${TEST_ROOT}/elsewhere" "${UP_DIR}/nvm.sh" || die 'ln nvm.sh failed'
+ln -s "${TEST_ROOT}/elsewhere-comp" "${UP_DIR}/bash_completion" || die 'ln bash_completion failed'
+! nvm_self_upgrade_restore_files "${UP_DIR}" "${LOCK_DIR}" nvm-exec bash_completion nvm.sh \
+  || die 'restore must fail when backed-up or unbacked-up destination is a symlink'
+[ "$(cat "${UP_DIR}/nvm-exec")" = 'orig-exec' ] || die 'valid nvm-exec should still be restored'
+[ -L "${UP_DIR}/nvm.sh" ] || die 'symlinked nvm.sh destination must remain untouched'
+[ -L "${UP_DIR}/bash_completion" ] || die 'unbacked-up symlinked bash_completion must remain untouched'
+rm -f "${UP_DIR}/bash_completion" || die 'rm symlink failed'
+mkdir -p "${UP_DIR}/bash_completion" || die 'mkdir bash_completion failed'
+! nvm_self_upgrade_restore_files "${UP_DIR}" "${LOCK_DIR}" bash_completion \
+  || die 'restore must fail when unbacked-up destination is a directory'
+[ -d "${UP_DIR}/bash_completion" ] || die 'directory bash_completion destination must remain untouched'
+
+# Rejects missing/empty/no-bak arguments without deleting files in UP_DIR
+! nvm_self_upgrade_restore_files "${UP_DIR}" || die 'missing lock dir arg must fail'
+! nvm_self_upgrade_restore_files "${UP_DIR}" '' nvm-exec \
+  || die 'empty lock dir must fail without deleting nvm-exec'
+[ "$(cat "${UP_DIR}/nvm-exec")" = 'orig-exec' ] || die 'empty lock dir deleted nvm-exec!'
+NO_BAK_LOCK="${TEST_ROOT}/no-bak-lock"
+mkdir -p "${NO_BAK_LOCK}" || die 'mkdir no-bak-lock failed'
+! nvm_self_upgrade_restore_files "${UP_DIR}" "${NO_BAK_LOCK}" nvm-exec \
+  || die 'lock dir missing bak/ must fail without deleting nvm-exec'
+[ "$(cat "${UP_DIR}/nvm-exec")" = 'orig-exec' ] || die 'lock dir missing bak/ deleted nvm-exec!'

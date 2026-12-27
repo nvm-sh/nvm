@@ -1,0 +1,75 @@
+#!/bin/sh
+
+die () { echo "$@" >&2 ; exit 1; }
+
+TEST_ROOT=''
+cleanup() {
+  if [ -n "${TEST_ROOT}" ] && [ -d "${TEST_ROOT}" ]; then
+    rm -rf "${TEST_ROOT}"
+  fi
+}
+trap cleanup 0
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_PREFIX \
+  GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+  GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM \
+  GIT_TEMPLATE_DIR GIT_ALLOW_PROTOCOL GIT_PROTOCOL_FROM_USER
+
+set -- --no-use
+: nvm.sh
+\. ../../../nvm.sh
+set --
+
+TEST_ROOT="$(mktemp -d)" || die 'failed to create temp dir'
+mkdir -p "${TEST_ROOT}/empty-tpl" "${TEST_ROOT}/seed" || die 'mkdir failed'
+GIT_TEMPLATE_DIR="${TEST_ROOT}/empty-tpl"
+GIT_CONFIG_GLOBAL='/dev/null'
+GIT_CONFIG_NOSYSTEM=1
+GIT_AUTHOR_NAME='nvm-test'
+GIT_AUTHOR_EMAIL='nvm-test@example.invalid'
+GIT_COMMITTER_NAME='nvm-test'
+GIT_COMMITTER_EMAIL='nvm-test@example.invalid'
+export GIT_TEMPLATE_DIR GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM \
+  GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+
+git init -q --bare "${TEST_ROOT}/up.git" || die 'bare init failed'
+(
+  cd "${TEST_ROOT}/seed" || exit 1
+  git init -q && printf 'x\n' > f && git add f && git commit -qm init || exit 1
+  git tag -a v8.0.0 -m v8.0.0 && git tag -a v8.2.0 -m v8.2.0 || exit 1
+  git remote add origin "${TEST_ROOT}/up.git" && git push -q origin HEAD --tags
+) || die 'seed initial push failed'
+
+# Clone BEFORE pushing v8.10.0 so only querying the remote can discover it
+git clone -q "file://${TEST_ROOT}/up.git" "${TEST_ROOT}/client" || die 'clone failed'
+(
+  cd "${TEST_ROOT}/seed" || exit 1
+  git tag -a v8.10.0 -m v8.10.0 && git tag -a v9.0.0-rc.1 -m prerelease || exit 1
+  git push -q origin --tags
+) || die 'seed v8.10.0 push failed'
+
+LATEST="$(nvm_self_upgrade_latest_git_tag "${TEST_ROOT}/client" origin)" \
+  || die 'nvm_self_upgrade_latest_git_tag failed'
+[ "${LATEST}" = 'v8.10.0' ] \
+  || die "expected v8.10.0 (ignoring prerelease v9.0.0-rc.1), got '${LATEST}'"
+
+# Signal exit (>128) from git ls-remote propagates directly
+SIG_RC=0
+(
+  nvm_self_upgrade_git_cmd() { return 130; }
+  nvm_self_upgrade_latest_git_tag "${TEST_ROOT}/client" origin >/dev/null
+) || SIG_RC=$?
+[ "${SIG_RC}" = '130' ] \
+  || die "expected signal exit 130 from nvm_self_upgrade_latest_git_tag, got '${SIG_RC}'"
+
+# Leading-dash remote name must be rejected without invoking git
+DASH_GUARD="${TEST_ROOT}/dash-git-called"
+rm -f "${DASH_GUARD}"
+! (
+  nvm_self_upgrade_git_cmd() { : > "${DASH_GUARD}"; return 0; }
+  nvm_self_upgrade_latest_git_tag "${TEST_ROOT}/client" '--upload-pack=false' >/dev/null 2>&1
+) || die 'leading-dash remote name must be rejected by nvm_self_upgrade_latest_git_tag'
+[ ! -e "${DASH_GUARD}" ] \
+  || die 'leading-dash remote name must not reach git ls-remote'
