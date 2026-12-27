@@ -18,7 +18,7 @@ nvm is a version manager for Node.js, implemented as a POSIX-compliant function 
 
 ### `nvm.sh`
 The core functionality file containing:
-- Main `nvm()` function (starts around line 3000)
+- Main `nvm()` function
 - All internal helper functions (prefixed with `nvm_`)
 - Command implementations for install, use, ls, etc.
 - Shell compatibility logic
@@ -68,7 +68,7 @@ Simple wrapper script that:
 - Downloads version index on-demand
 
 #### `nvm alias [name] [version]`
-- **Internal functions**: `nvm_alias()`, `nvm_alias_path()`
+- **Internal functions**: `nvm_make_alias()`, `nvm_list_aliases()`, `nvm_alias()`, `nvm_alias_path()`
 - Creates text files containing the mapped version, named as the alias name
 - Special aliases: `default`, `node`, `iojs`, `stable`, `unstable` (note: `stable` and `unstable` are deprecated, from node's pre-v1 release plan)
 - Stored in `$NVM_DIR/alias/` directory
@@ -110,14 +110,14 @@ Simple wrapper script that:
 - `nvm_normalize_version()` - Standardizes version strings
 - `nvm_version_greater()` - Compares version numbers
 - `nvm_version_greater_than_or_equal_to()` - Version comparison with equality
-- `nvm_get_latest()` - Gets latest version from a list
+- `nvm_get_latest()` - Gets the latest released version of nvm itself
 
 #### Installation Helpers
 - `nvm_install_binary()` - Downloads and installs precompiled binaries
 - `nvm_install_source()` - Compiles Node.js from source
 - `nvm_download_artifact()` - Downloads tarballs or binaries
-- `nvm_compute_checksum()` - Verifies download integrity
-- `nvm_checksum()` - Checksum verification wrapper
+- `nvm_compute_checksum()` - Computes a file's checksum
+- `nvm_compare_checksum()` - Compares a file's checksum with the expected value
 - `nvm_get_mirror()` - Gets appropriate download mirror
 - `nvm_get_arch()` - Determines system architecture
 
@@ -126,13 +126,11 @@ Simple wrapper script that:
 - `nvm_strip_path()` - Removes nvm paths from PATH
 - `nvm_version_path()` - Gets installation path for version
 - `nvm_version_dir()` - Gets version directory name
-- `nvm_prepend_path()` - Safely prepends to PATH
 
 #### Shell Detection and Compatibility
 - `nvm_is_zsh()` - Shell detection for zsh
 - `nvm_is_iojs_version()` - Checks if version is io.js
 - `nvm_get_os()` - Operating system detection
-- `nvm_supports_source_options()` - Checks if shell supports source options
 
 #### Network and Remote Operations
 - `nvm_download()` - Generic download function
@@ -149,9 +147,10 @@ Simple wrapper script that:
 - `nvm_auto()` - Automatic version switching from .nvmrc
 
 #### Alias Management
-- `nvm_alias()` - Creates or lists aliases
-- `nvm_alias_path()` - Gets path to alias file
-- `nvm_unalias()` - Removes aliases
+- `nvm_alias()` - Reads the target of an alias
+- `nvm_alias_path()` - Gets the path to the alias directory
+- `nvm_make_alias()` - Creates or updates an alias
+- `nvm_list_aliases()` - Lists aliases
 - `nvm_resolve_local_alias()` - Resolves local aliases
 
 #### Listing and Display
