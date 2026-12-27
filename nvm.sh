@@ -8,6 +8,38 @@
 
 # "local" warning, quote expansion warning, sed warning, `local` warning
 # shellcheck disable=SC2039,SC2016,SC2001,SC3043
+
+# zsh takes quadratic time to parse many functions in one group, but it runs this command before it parses the group below.
+# If the file ends with the closing marker, it is complete, so source the contents of the group, without the group.
+# Otherwise, or in any other shell, the group makes a truncated file a syntax error, so that none of it runs.
+if [ -n "${ZSH_VERSION-}" ]; then
+  unset NVM_ZSH_SOURCE NVM_ZSH_BODY NVM_ZSH_OPEN NVM_ZSH_CLOSE NVM_ZSH_HEAD
+  case "$-" in
+    *x* | *v*) ;; # tracing would print the entire script
+    *)
+      eval '
+        NVM_ZSH_SOURCE="${(%):-%x}"
+        if [ -f "${NVM_ZSH_SOURCE}" ] && [ -r "${NVM_ZSH_SOURCE}" ]; then
+          NVM_ZSH_BODY="$(<"${NVM_ZSH_SOURCE}")"
+          NVM_ZSH_CLOSE="# this ensures the entire script is downloaded #"
+          NVM_ZSH_OPEN="
+{ ${NVM_ZSH_CLOSE}"
+          NVM_ZSH_CLOSE="
+} ${NVM_ZSH_CLOSE}"
+          case "${NVM_ZSH_BODY}" in
+            *"${NVM_ZSH_OPEN}"*"${NVM_ZSH_CLOSE}")
+              NVM_ZSH_HEAD="${NVM_ZSH_BODY%%"${NVM_ZSH_OPEN}"*}${NVM_ZSH_OPEN}"
+              . <(builtin print -r -- "unset NVM_ZSH_BODY NVM_ZSH_OPEN NVM_ZSH_CLOSE NVM_ZSH_HEAD${NVM_ZSH_BODY:${#NVM_ZSH_HEAD}:$(( ${#NVM_ZSH_BODY} - ${#NVM_ZSH_HEAD} - ${#NVM_ZSH_CLOSE} ))}") "$@"
+              return
+            ;;
+          esac
+        fi
+        unset NVM_ZSH_SOURCE NVM_ZSH_BODY NVM_ZSH_OPEN NVM_ZSH_CLOSE NVM_ZSH_HEAD
+      '
+    ;;
+  esac
+fi
+
 { # this ensures the entire script is downloaded #
 
 nvm_is_zsh() {
@@ -926,7 +958,7 @@ if [ -z "${NVM_DIR-}" ]; then
     NVM_SCRIPT_SOURCE="${BASH_SOURCE}"
   elif nvm_is_zsh; then
     # `%x` names the file being sourced even when `$0` does not, eg under `emulate sh`
-    eval 'NVM_SCRIPT_SOURCE="${(%):-%x}"'
+    eval 'NVM_SCRIPT_SOURCE="${NVM_ZSH_SOURCE:-${(%):-%x}}"'
   elif [ -n "${KSH_VERSION-}" ] && (eval ': "${.sh.file}"') 2>/dev/null; then
     # only ksh93 has `.sh.file`; other shells abort on the syntax, so it is probed in a subshell first
     eval 'NVM_SCRIPT_SOURCE="${.sh.file}"'
@@ -950,7 +982,7 @@ if [ -z "${NVM_DIR-}" ]; then
     fi
   fi
   if [ -z "${NVM_DIR}" ]; then
-    unset NVM_DIR NVM_SCRIPT_SOURCE 2>/dev/null
+    unset NVM_DIR NVM_SCRIPT_SOURCE NVM_ZSH_SOURCE 2>/dev/null
     nvm_err 'nvm: unable to detect $NVM_DIR; set it to the directory containing nvm.sh before sourcing it'
     return 1
   fi
@@ -965,7 +997,7 @@ else
     ;;
   esac
 fi
-unset NVM_SCRIPT_SOURCE 2>/dev/null
+unset NVM_SCRIPT_SOURCE NVM_ZSH_SOURCE 2>/dev/null
 
 # Walks parent paths without subshells, comparing names literally before checking
 # filesystem identity to account for case-insensitive paths and directory symlinks.

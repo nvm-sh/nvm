@@ -1,0 +1,57 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+cleanup () { rm -rf "${TEST_DIR-}"; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
+
+FIRST_HELPER="$(sed -n 's/^\(nvm_[a-z_]*\)() {$/\1/p' ../../nvm.sh | head -n 1)"
+[ -n "${FIRST_HELPER}" ] || die 'could not find the first helper function in nvm.sh'
+
+# a syntax error ends the subshell in dash, so a trap prints what the file left behind
+what_is_left () {
+  NVM_SH="${1}"
+  (
+    set +x
+    unset NVM_CD_FLAGS
+    NVM_DIR="${TEST_DIR}"
+    trap 'command -v "${FIRST_HELPER}"; command -v nvm; set | sed -n "s/^\(NVM_CD_FLAGS\)=.*/\1/p; s/^\(NVM_ZSH_[A-Z]*\)=.*/\1/p"' 0
+    set -- --no-use
+    \. "${NVM_SH}" >/dev/null 2>&1
+  )
+}
+
+OUTPUT="$(what_is_left ../../nvm.sh)"
+[ "${OUTPUT}" = "${FIRST_HELPER}
+nvm
+NVM_CD_FLAGS" ] || die "the complete nvm.sh should define ${FIRST_HELPER} and nvm, and set only NVM_CD_FLAGS; got >${OUTPUT}<"
+
+# cut after every line up to the first helper, after every tenth function before `nvm`,
+# before `nvm`, after `nvm` and each later function, and before the last line
+CUTS="$(awk '
+  /^nvm_[a-z_]*\(\) \{$/ { helpers = 1 }
+  /^nvm\(\) \{$/ { found = 1; print NR - 1 }
+  !helpers { print NR }
+  /^\}$/ { count += 1; if (found || count % 10 == 1) { print NR } }
+  END { print NR - 1 }
+' ../../nvm.sh)"
+[ "$(echo "${CUTS}" | wc -l)" -gt 20 ] || die 'could not find where to cut nvm.sh'
+
+echo "${CUTS}" | while read -r CUT; do
+  head -n "${CUT}" ../../nvm.sh > "${TEST_DIR}/nvm.sh" || die "could not cut nvm.sh at line ${CUT}"
+  OUTPUT="$(what_is_left "${TEST_DIR}/nvm.sh")"
+  [ -z "${OUTPUT}" ] || die "nvm.sh cut at line ${CUT} left >${OUTPUT}<"
+done || exit 1
+
+# a cut between a function's name and its `()` leaves a command that would run
+CUT="$(awk '/^nvm\(\) \{$/ { print NR - 1 }' ../../nvm.sh)"
+{ head -n "${CUT}" ../../nvm.sh && printf 'nvm_echo'; } > "${TEST_DIR}/nvm.sh" || die 'could not cut nvm.sh inside a line'
+OUTPUT="$(
+  nvm_echo() { command touch "${TEST_DIR}/ran"; }
+  set +x
+  set -- --no-use
+  \. "${TEST_DIR}/nvm.sh" >/dev/null 2>&1
+)"
+[ ! -e "${TEST_DIR}/ran" ] || die 'nvm.sh cut after the name of a function ran that function'

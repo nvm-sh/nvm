@@ -1,0 +1,62 @@
+#!/bin/sh
+
+if [ -z "${ZSH_VERSION-}" ]; then
+  command -v zsh >/dev/null 2>&1 || { echo 'zsh is not available; skipping'; exit 0; }
+  exec zsh "$0"
+fi
+
+die () { echo "$@" ; exit 1; }
+
+cleanup () { rm -rf "${TEST_DIR-}"; }
+trap cleanup 0
+
+set +x
+
+TEST_DIR="$(cd "$(mktemp -d)" && pwd -P)" || die 'could not create a temporary directory'
+
+# record which file the contents of the group are read from
+MARKER='} # this ensures the entire script is downloaded #'
+[ "$(tail -n 1 ../../nvm.sh)" = "${MARKER}" ] || die 'nvm.sh should end with the closing marker'
+{
+  sed '$d' ../../nvm.sh
+  echo 'eval '\''READ_FROM="${(%):-%x}"'\'
+  echo 'ARGS="$#:$*"'
+  echo "${MARKER}"
+} > "${TEST_DIR}/nvm.sh" || die 'could not create a copy of nvm.sh'
+
+# prints which file was read, the arguments, NVM_DIR, any variables left behind, and every function
+state () {
+  (
+    unset NVM_DIR
+    NVM_ZSH_SOURCE='/stale/nvm.sh'
+    [ "${1}" != traced ] || set -x
+    set -- --no-use 'a b'
+    \. "${TEST_DIR}/nvm.sh" 2>/dev/null || { echo "failed: $?"; exit 1; }
+    { set +x; } 2>/dev/null
+    echo "${READ_FROM}"
+    echo "${ARGS}"
+    echo "${NVM_DIR}"
+    set | sed -n 's/^\(NVM_ZSH_[A-Z]*\)=.*/\1/p; s/^\(NVM_SCRIPT_SOURCE\)=.*/\1/p'
+    functions
+  ) 2>/dev/null
+}
+
+FAST="$(state)"
+GROUPED="$(state traced)"
+
+[ "$(echo "${FAST}" | head -n 1)" != "${TEST_DIR}/nvm.sh" ] || die 'zsh should not parse the group in a complete nvm.sh'
+# tracing would print the entire script, so it uses the group
+[ "$(echo "${GROUPED}" | head -n 1)" = "${TEST_DIR}/nvm.sh" ] || die "zsh should parse the group when tracing; got >$(echo "${GROUPED}" | head -n 1)<"
+
+[ "$(echo "${FAST}" | sed -n '2,3p')" = "2:--no-use a b
+${TEST_DIR}" ] || die "wrong arguments or NVM_DIR: >$(echo "${FAST}" | sed -n '2,3p')<"
+[ "$(echo "${FAST}" | sed 1d)" = "$(echo "${GROUPED}" | sed 1d)" ] || die 'both ways to source nvm.sh in zsh should leave the same state'
+
+# the status of the contents is the status of sourcing the file
+sed 's/^nvm_process_parameters "\$@"$/return 7/' "${TEST_DIR}/nvm.sh" > "${TEST_DIR}/fails.sh" || die 'could not create a failing copy'
+(set -- --no-use; \. "${TEST_DIR}/fails.sh")
+EXIT_CODE=$?
+[ "${EXIT_CODE}" = 7 ] || die "sourcing a complete nvm.sh that returns 7 should return 7; got ${EXIT_CODE}"
+
+# a file from a pipe can only be read once, so it uses the group
+(NVM_DIR="${TEST_DIR}"; set -- --no-use; eval '. <(cat "${TEST_DIR}/nvm.sh")'; command -v nvm >/dev/null) || die 'sourcing nvm.sh from a pipe should define nvm'
