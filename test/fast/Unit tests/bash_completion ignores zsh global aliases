@@ -1,0 +1,59 @@
+#!/bin/sh
+
+cleanup () { command rm -rf "${WORK-}"; }
+die () { echo "$@" >&2; exit 1; }
+
+if ! command -v zsh >/dev/null; then
+  echo 'zsh not available, skipping'
+  exit 0
+fi
+
+COMPLETION="$(cd ../../.. && pwd)/bash_completion"
+[ -f "${COMPLETION}" ] || die 'bash_completion not found'
+
+trap cleanup 0
+WORK="$(command mktemp -d)" || die 'could not create a temporary directory'
+command mkdir "${WORK}/alias" || die 'could not create the alias directory'
+echo 'v1.0.0' > "${WORK}/alias/default" || die 'could not create an alias'
+
+# zsh expands global aliases anywhere in a command, including in `case` patterns.
+# Prints the completions, with each argument set as a global alias beforehand.
+completions () {
+  HOME="${WORK}" ZDOTDIR="${WORK}" NVM_DIR="${WORK}" ZSH_DISABLE_COMPFIX=true COMPLETION="${COMPLETION}" \
+    zsh -f -s -- "$@" <<'ZSH' 2>&1
+nvm () { :; }
+nvm_ls () { printf '%s\n' v1.0.0 'system *'; }
+print_completions () {
+  COMP_WORDS=(nvm "$@")
+  COMP_CWORD=$#
+  COMP_LINE="${COMP_WORDS[*]}"
+  echo "[$*]"
+  compgen -F __nvm -- "${@[-1]}"
+}
+subcommands=('' ls list ls-remote use run exec install i uninstall alias unalias cache which version version-remote prune deactivate help)
+for name in "$@"; do alias -g -- "${name}=${name} --from-alias"; done
+. "${COMPLETION}" || { echo 'failed to load'; exit 1; }
+print_completions ''
+for subcommand in "${subcommands[@]}"; do
+  print_completions "${subcommand}" ''
+  print_completions "${subcommand}" '-'
+done
+ZSH
+}
+
+EXPECTED="$(completions)" || die "could not list completions without aliases: ${EXPECTED}"
+case "${EXPECTED}" in
+  *'reinstall-packages'*'v1.0.0'*) ;;
+  *) die "unexpected completions without aliases: ${EXPECTED}" ;;
+esac
+
+# `ls` and `list` first, since they are the likeliest names to be aliased
+for NAME in ls list help install uninstall use run exec alias unalias reinstall-packages current \
+  list-remote ls-remote install-latest-npm cache deactivate unload version version-remote which prune \
+  debug set-colors copy-packages dir clear system node stable unstable iojs; do
+  ACTUAL="$(completions "${NAME}")" || die "could not load completions with ${NAME} as a global alias: ${ACTUAL}"
+  [ "${ACTUAL}" = "${EXPECTED}" ] || die "with ${NAME} as a global alias, expected:
+${EXPECTED}
+got:
+${ACTUAL}"
+done

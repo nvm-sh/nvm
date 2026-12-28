@@ -26,16 +26,16 @@ __nvm_alias() {
 $(command cd "${NVM_DIR}/alias" && command find . -type f)
 EOF
   fi
-  __nvm_complete node stable unstable iojs
+  __nvm_complete "node" "stable" "unstable" "iojs"
 }
 
 __nvm_installed_nodes() {
-  local version
-  while IFS= read -r version; do
-    case "${version}" in
+  local node_version
+  while IFS= read -r node_version; do
+    case "${node_version}" in
       '' | N/A) ;;
-      'system '*) __nvm_complete system ;;
-      *) __nvm_complete "${version}" ;;
+      'system '*) __nvm_complete "system" ;;
+      *) __nvm_complete "${node_version}" ;;
     esac
   done <<EOF
 $(nvm_ls 2>/dev/null)
@@ -77,7 +77,7 @@ __nvm_parse_context() {
       continue
     fi
     case "${subcommand}" in
-      run | exec)
+      "run" | "exec")
         case "${word}" in
           --silent | --lts | --lts=* | --only | --only=*) ;;
           *) return 1 ;;
@@ -87,13 +87,13 @@ __nvm_parse_context() {
     case "${word}" in
       --)
         case "${subcommand}" in
-          use) end_options=1; arg_count=0 ;;
-          ls | list | ls-remote | list-remote | version-remote | alias | which | deactivate) ;;
+          "use") end_options=1; arg_count=0 ;;
+          "ls" | "list" | "ls-remote" | "list-remote" | "version-remote" | "alias" | "which" | "deactivate") ;;
           *) return 1 ;;
         esac
         ;;
       -j)
-        if [[ "${subcommand}" = install || "${subcommand}" = i ]]; then
+        if [[ "${subcommand}" = "install" || "${subcommand}" = "i" ]]; then
           i=$((i + 1))
           (( i < COMP_CWORD )) || return 1
           rest="${rest#*"${COMP_WORDS[i]}"}"
@@ -128,29 +128,29 @@ __nvm_options() {
     lts_flags=''
   fi
   case "${subcommand}" in
-    install | i)
+    "install" | "i")
       flags="${only} --min= --no-progress --latest-npm --skip-default-packages ${save} ${alias_target} ${reinstall}"
       if (( arg_count == 0 )); then
         flags="${flags} ${build_mode} --offline ${lts_flags}"
       fi
       ;;
-    uninstall | use)
+    "uninstall" | "use")
       flags="${only}"
       if (( arg_count == 0 )); then flags="${flags} ${lts_flags}"; fi
-      if [ "${subcommand}" = use ]; then flags="${flags} --silent ${save} ${delete_prefix}"; fi
+      if [ "${subcommand}" = "use" ]; then flags="${flags} --silent ${save} ${delete_prefix}"; fi
       ;;
-    exec | run) flags="--silent ${lts_flags} ${only}" ;;
-    ls | list)
+    "exec" | "run") flags="--silent ${lts_flags} ${only}" ;;
+    "ls" | "list")
       flags="--no-colors ${only}"
       if (( arg_count == 0 )); then flags="${flags} ${no_alias}"; fi
       ;;
-    ls-remote | list-remote) flags="--no-colors --min= ${lts_flags} ${only}" ;;
-    version-remote) flags="--min= ${lts_flags} ${only}" ;;
-    alias) flags="--no-colors ${lts_flags} ${only}" ;;
-    which) flags="--silent ${only}" ;;
-    version | reinstall-packages | copy-packages) flags="${only}" ;;
-    deactivate) flags='--silent' ;;
-    prune) flags='--minor --dry-run --force' ;;
+    "ls-remote" | "list-remote") flags="--no-colors --min= ${lts_flags} ${only}" ;;
+    "version-remote") flags="--min= ${lts_flags} ${only}" ;;
+    "alias") flags="--no-colors ${lts_flags} ${only}" ;;
+    "which") flags="--silent ${only}" ;;
+    "version" | "reinstall-packages" | "copy-packages") flags="${only}" ;;
+    "deactivate") flags='--silent' ;;
+    "prune") flags='--minor --dry-run --force' ;;
     *) return 0 ;;
   esac
   # Only split our fixed option lists, never user-supplied words.
@@ -172,9 +172,9 @@ __nvm_candidates() {
     case "${current_word}" in
       -*) __nvm_complete -h --help -v --version ;;
       *)
-        __nvm_complete help install uninstall use run exec alias unalias \
-          reinstall-packages current list ls list-remote ls-remote install-latest-npm \
-          cache deactivate unload version version-remote which prune debug set-colors
+        __nvm_complete "help" "install" "uninstall" "use" "run" "exec" "alias" "unalias" \
+          "reinstall-packages" "current" "list" "ls" "list-remote" "ls-remote" "install-latest-npm" \
+          "cache" "deactivate" "unload" "version" "version-remote" "which" "prune" "debug" "set-colors"
         ;;
     esac
     return 0
@@ -183,7 +183,7 @@ __nvm_candidates() {
   local subcommand
   subcommand="${COMP_WORDS[1]}"
   case "${subcommand}" in
-    help | -h | --help | --no-colors)
+    "help" | -h | --help | --no-colors)
       if (( COMP_CWORD == 2 )); then
         case "${subcommand}" in
           --no-colors) __nvm_complete --help ;;
@@ -228,21 +228,21 @@ __nvm_candidates() {
   fi
 
   case "${subcommand}" in
-    alias)
+    "alias")
       case "${arg_count}" in
         0) __nvm_alias ;;
         1) __nvm_installed_nodes ;;
       esac
       ;;
-    unalias) if (( arg_count == 0 )); then __nvm_alias; fi ;;
-    cache) if (( arg_count == 0 )); then __nvm_complete dir clear; fi ;;
-    use | run | exec | uninstall)
+    "unalias") if (( arg_count == 0 )); then __nvm_alias; fi ;;
+    "cache") if (( arg_count == 0 )); then __nvm_complete "dir" "clear"; fi ;;
+    "use" | "run" | "exec" | "uninstall")
       if (( arg_count == 0 )) && [ -n "${lts}" ]; then
-        if [ "${subcommand}" != uninstall ]; then __nvm_complete current; fi
+        if [ "${subcommand}" != "uninstall" ]; then __nvm_complete "current"; fi
         __nvm_installed_nodes
       fi
       ;;
-    ls | list)
+    "ls" | "list")
       if (( arg_count == 0 )); then
         if [ -n "${no_alias}" ]; then
           __nvm_installed_nodes
@@ -251,9 +251,9 @@ __nvm_candidates() {
         fi
       fi
       ;;
-    which | version | reinstall-packages | copy-packages)
+    "which" | "version" | "reinstall-packages" | "copy-packages")
       if (( arg_count == 0 )); then
-        if [ "${subcommand}" = which ]; then __nvm_complete current; fi
+        if [ "${subcommand}" = "which" ]; then __nvm_complete "current"; fi
         __nvm_installed_nodes
       fi
       ;;
