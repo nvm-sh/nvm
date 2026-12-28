@@ -46,6 +46,8 @@ if [ "${httpbin_pulled}" = 1 ] &&
   sleep 1 # wait for httpbin to start
   # nvm_download should pass when calling with auth header
   NVM_NODEJS_ORG_MIRROR="http://127.0.0.1" NVM_AUTH_HEADER="Bearer test-token" nvm_download "http://127.0.0.1/bearer" > /dev/null || die 'nvm_download with auth header should send correctly'
+  # in some shells, variables set for a function call persist after it
+  unset NVM_AUTH_HEADER NVM_NODEJS_ORG_MIRROR
   # nvm_download should fail when calling without auth header
   nvm_download "http://127.0.0.1/bearer" > /dev/null && die 'nvm_download with no auth header should not send the header and should fail'
 else
