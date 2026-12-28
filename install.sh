@@ -124,7 +124,8 @@ nvm_node_version() {
 nvm_download() {
   if nvm_has_executable "curl"; then
     # curl only skips reading `.curlrc` when `-q` is its very first argument
-    command curl -q --fail --compressed "$@"
+    # a transient error, like a 503, should not fail the whole install
+    command curl -q --fail --compressed --retry 3 "$@"
   elif nvm_has_executable "wget"; then
     # Emulate curl with wget
     local NVM_DOWNLOAD_WGET_COUNT

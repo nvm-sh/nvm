@@ -1,0 +1,43 @@
+#!/bin/sh
+
+OLDPATH="$PATH"
+WORK="$PWD/nvm_download-curl-retry-work.$$"
+TEST_BIN="$WORK/bin"
+ARGV_LOG="$WORK/argv.log"
+
+cleanup() {
+  unset -f die cleanup
+  rm -rf "$WORK"
+  export PATH="$OLDPATH"
+}
+die () { echo "$@" ; cleanup ; exit 1; }
+
+NVM_ENV=testing \. ../../install.sh
+
+mkdir -p "$TEST_BIN" || die 'could not create the test directory'
+
+# fake curl: record the received arguments, then fail like a 503 with `--fail`
+{
+  echo '#!/bin/sh'
+  echo 'echo "$*" >> "$ARGV_LOG"'
+  echo 'exit 22'
+} > "$TEST_BIN/curl"
+chmod +x "$TEST_BIN/curl"
+
+export ARGV_LOG
+export PATH="$TEST_BIN:$OLDPATH"
+
+nvm_download -s 'http://example.test/nvm.sh' -o -
+EXIT_CODE=$?
+
+# curl is asked to retry transient errors
+ARGS="$(cat "$ARGV_LOG")"
+case " $ARGS " in
+  *' --fail '*' --retry 3 -s http://example.test/nvm.sh -o - ') ;;
+  *) die "curl should be asked to retry; got: $ARGS" ;;
+esac
+
+# when curl still fails, so does nvm_download
+[ "$EXIT_CODE" = 22 ] || die "nvm_download should fail with curl's exit code, 22; got $EXIT_CODE"
+
+cleanup
