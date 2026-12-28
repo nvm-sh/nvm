@@ -1,0 +1,32 @@
+#!/bin/sh
+
+die () { echo "$@" >&2; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+
+\. ../../common.sh
+
+nvm () { :; }
+nvm_npm () { printf '%s\n' "${MOCK_NPM_OUTPUT}"; }
+
+MOCK_NPM_OUTPUT='/fake/lib
+├── empty@0.10.1
+├── is-empty@1.2.0
+├── @scope/empty-dir@3.0.0
+├── linked-empty@1.0.0 -> /a/empty
+├── npm@10.0.0
+└── semver@7.0.0'
+try nvm_npm_global_modules v1.2.3
+EXPECTED='empty@0.10.1 is-empty@1.2.0 @scope/empty-dir@3.0.0 semver@7.0.0 //// /a/empty'
+[ "_${CAPTURED_STDOUT}" = "_${EXPECTED}" ] || die "packages: expected >${EXPECTED}<, got >${CAPTURED_STDOUT}<"
+[ "_${CAPTURED_EXIT_CODE}" = '_0' ] || die "packages: expected exit code 0, got ${CAPTURED_EXIT_CODE}"
+
+# npm prints `(empty)` when there are no packages
+for MOCK_NPM_OUTPUT in '/fake/lib
+└── (empty)' '/fake/lib
+`-- (empty)' '/fake/lib
+(empty)'; do
+  try nvm_npm_global_modules v1.2.3
+  [ "_${CAPTURED_STDOUT}" = '_ //// ' ] || die "no packages: expected > //// <, got >${CAPTURED_STDOUT}<"
+done
