@@ -1,0 +1,39 @@
+#!/bin/sh
+
+die () { echo "$@" >&2; exit 1; }
+
+cd ../.. || die 'could not change to the root of the repo'
+[ -f AGENTS.md ] || die 'AGENTS.md not found'
+
+MISSING=''
+
+# prints each unique match of a pattern, without backticks or parentheses
+references () {
+  command grep -oE -e "$1" AGENTS.md | command tr -d '`()' | command sort -u
+}
+
+COUNT=0
+for FUNCTION in $(references '`nvm_[a-z0-9_]+(\(\))?`'); do
+  COUNT=$((COUNT + 1))
+  command grep -qE -e "^ *${FUNCTION} ?\(\)" nvm.sh install.sh || MISSING="${MISSING}
+  function: ${FUNCTION}"
+done
+[ "${COUNT}" -gt 0 ] || die 'no function references found in AGENTS.md'
+
+COUNT=0
+for SCRIPT in $(references 'npm run [A-Za-z0-9:/_-]+' | command sed 's/^npm run //'); do
+  COUNT=$((COUNT + 1))
+  command grep -qF -e "\"${SCRIPT}\":" package.json || MISSING="${MISSING}
+  npm script: ${SCRIPT}"
+done
+[ "${COUNT}" -gt 0 ] || die 'no npm script references found in AGENTS.md'
+
+COUNT=0
+for REFERENCED_PATH in $(references '`(\.github|test)/[A-Za-z0-9_./-]*`'); do
+  COUNT=$((COUNT + 1))
+  [ -e "${REFERENCED_PATH}" ] || MISSING="${MISSING}
+  path: ${REFERENCED_PATH}"
+done
+[ "${COUNT}" -gt 0 ] || die 'no path references found in AGENTS.md'
+
+[ -z "${MISSING}" ] || die "AGENTS.md references things that do not exist; update or remove them:${MISSING}"
