@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+
+cleanup () { command rm -rf "${WORK-}"; }
+die () { echo "$@" >&2; exit 1; }
+
+REPO="$(cd ../.. && pwd)" || die 'could not find the repo'
+
+trap cleanup 0
+WORK="$(command mktemp -d)" || die 'could not create a temporary directory'
+command mkdir "${WORK}/nvm" "${WORK}/project" "${WORK}/home" || die 'could not create the test directories'
+command cp "${REPO}/nvm.sh" "${WORK}/nvm/nvm.sh" || die 'could not copy nvm.sh'
+echo 'v20.0.0' > "${WORK}/project/.nvmrc" || die 'could not create .nvmrc'
+: > "${WORK}/home/.bashrc" || die 'could not create the profile'
+
+# with errexit, the install would stop if sourcing nvm failed
+OUTPUT="$(
+  unset NODE_VERSION NVM_INSTALL_VERSION NVM_SOURCE XDG_CONFIG_HOME ZDOTDIR
+  cd "${WORK}/project" && REPO="${REPO}" HOME="${WORK}/home" NVM_DIR="${WORK}/nvm" \
+    PROFILE="${WORK}/home/.bashrc" METHOD=script NVM_ENV=testing bash -c '
+      . "${REPO}/install.sh"
+      nvm_has_executable() { [ "$1" = curl ]; }
+      install_nvm_as_script() { :; }
+      # this runs right after nvm is sourced
+      nvm_check_global_modules() { echo "nvm $(nvm --version) is loaded"; }
+      set -e
+      nvm_do_install
+    ' 2>&1
+)"
+EXIT_CODE=$?
+
+[ "${EXIT_CODE}" = 0 ] || die "an .nvmrc version that is not installed should not fail the install; got exit code ${EXIT_CODE}: ${OUTPUT}"
+
+case "${OUTPUT}" in
+  *'nvm '*' is loaded'*) ;;
+  *) die "nvm should be loaded; got: ${OUTPUT}" ;;
+esac
+
+case "${OUTPUT}" in
+  *'not yet installed'*) die "the installer should not try to use a version; got: ${OUTPUT}" ;;
+esac
+
+# new shells still use a version automatically
+command grep -q 'NVM_DIR/nvm.sh' "${WORK}/home/.bashrc" || die 'the profile should load nvm'
+! command grep -q -e '--no-use' "${WORK}/home/.bashrc" || die 'the profile should not have --no-use'

@@ -585,9 +585,10 @@ nvm_do_install() {
     command printf "${COMPLETION_STR}"
   fi
 
-  # Source nvm
+  # Source nvm. This process is about to exit, so a version used here would have no effect;
+  # and if the default or `.nvmrc` version is not installed, trying to use it would fail.
   # shellcheck source=/dev/null
-  \. "$(nvm_install_dir)/nvm.sh"
+  \. "$(nvm_install_dir)/nvm.sh" --no-use
 
   nvm_check_global_modules
 
