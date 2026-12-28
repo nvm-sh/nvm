@@ -77,9 +77,10 @@ jobs:
       - run:  curl -I --compressed -v https://nodejs.org/dist/
       - name: 'install nvm'
         run: |
-          set -e
+          # without `pipefail`, a failed download would pipe nothing to `bash`, and succeed
+          set -eo pipefail
           export NVM_INSTALL_VERSION="${ref}"
-          curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${ref}/install.sh" | bash
+          curl --fail --retry 5 -o- "https://raw.githubusercontent.com/nvm-sh/nvm/${ref}/install.sh" | bash
       # v0.40.0 with an .nvmrc present is expected to fail (https://github.com/nvm-sh/nvm/issues/3405):
       # the steps below tolerate failure for that combination, and the final step
       # turns the job red only if the expected failure did NOT happen.

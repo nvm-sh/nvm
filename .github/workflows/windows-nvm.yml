@@ -20,7 +20,7 @@ jobs:
       - name: Retrieve nvm
         shell: bash
         run: |
-          curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD=script bash
+          curl -fsSL --retry 5 -o- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD=script bash
           . "$HOME/.nvm/nvm.sh"
           ! nvm install --lts
 
@@ -42,9 +42,9 @@ jobs:
         run: |
           unset npm_config_prefix
           if [ "${{ matrix.npm-node-version }}" = "--lts" ]; then
-            curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | bash
+            curl -fsSL --retry 5 -o- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | bash
           else
-            curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD=script bash
+            curl -fsSL --retry 5 -o- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD=script bash
           fi
           . "$HOME/.nvm/nvm.sh"
           nvm install ${{ matrix.npm-node-version }}
@@ -75,7 +75,7 @@ jobs:
             export HOME="$(cygpath -u "$USERPROFILE")"
 
             echo "HOME is $HOME"
-            curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | bash
+            curl -fsSL --retry 5 -o- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | bash
             ls -l $HOME/.nvm
             . "$HOME/.nvm/nvm.sh"
             nvm install --lts
@@ -83,7 +83,7 @@ jobs:
             nvm deactivate
             rm -rf "$HOME/.nvm/nvm.sh"
 
-            curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD=script bash
+            curl -fsSL --retry 5 -o- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD=script bash
             . "$HOME/.nvm/nvm.sh"
             nvm install 9
           EOM
@@ -266,7 +266,7 @@ jobs:
             # The timeout keeps one stuck install from using up the whole job's time.
             if HOME="${case_home}" timeout 120 bash --noprofile --norc -euo pipefail -c '
               unset NVM_DIR NVM_BIN NVM_INC NVM_CD_FLAGS XDG_CONFIG_HOME ZDOTDIR PROFILE
-              curl -fsSLo- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD="$2" bash
+              curl -fsSL --retry 5 -o- "https://raw.githubusercontent.com/${NVM_INSTALL_GITHUB_REPO}/${NVM_INSTALL_VERSION}/install.sh" | METHOD="$2" bash
               . "$HOME/.nvm/nvm.sh"
               if [[ "$3" == Alpine-* ]]; then
                 NVM_NODEJS_ORG_MIRROR=https://unofficial-builds.nodejs.org/download/release nvm install "$1"
