@@ -631,6 +631,7 @@ This will uninstall all installed versions except for the latest one within each
 - **Global Modules**: `nvm prune` will warn you if it's about to uninstall a version that contains global npm modules (other than the bundled `npm` and `corepack`).
 - **Preview**: Use `nvm prune --dry-run` to see which versions would be removed, without prompting or deleting anything.
 - **Minor Version Retention**: Use `nvm prune --minor` to keep the latest version of each **minor** release group instead of major.
+- **Prereleases**: A prerelease such as `v22.0.0-rc.1` is eligible only if its exact final release, `v22.0.0`, is fully installed. The usual current-version and alias protections still apply. Alphas are only considered when [`$NVM_ONLY`](#version-categories) includes `alpha`.
 
 ### Setting Custom Colors
 

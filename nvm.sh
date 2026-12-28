@@ -3005,13 +3005,14 @@ nvm_prune() {
     nvm_echo 'Dry run: nothing will be removed.'
   fi
 
-  # Every installed version except the newest in its group. For 0.x, each minor is its own release line.
+  # Every complete release except the newest in its group, plus prereleases with an exact complete release.
   NVM_CANDIDATES="$(nvm_ls | command awk '{
     if ($1 == "system") next
     for (i = 1; i <= NF; i++) {
-      if ($i ~ /^(iojs-)?v[0-9]+\.[0-9]+\.[0-9]+$/) {
+      if ($i ~ /^(iojs-)?v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$/) {
         v = $i
         sub(/^(iojs-)?v/, "", v)
+        sub(/-.*/, "", v)
         split(v, p, ".")
         print p[1], p[2], p[3], $i
       }
@@ -3021,11 +3022,25 @@ nvm_prune() {
       nvm_echo "${NVM_PRUNE_VERSION}"
     fi
   done | command sort -k1,1n -k2,2n -k3,3n | command awk -v minor="${NVM_KEEP_MINOR}" '{
-    key = ($4 ~ /^iojs-/ ? "iojs" : "node") " " $1
+    iojs = $4 ~ /^iojs-/
+    release = (iojs ? "iojs-v" : "v") $1 "." $2 "." $3
+    if ($4 != release) {
+      prerelease[++count] = $4
+      releases[count] = release
+      next
+    }
+    installed[release] = 1
+    key = (iojs ? "iojs" : "node") " " $1
+    # For 0.x, each minor is its own release line.
     if (minor == 1 || $1 == 0) key = key "." $2
     if (key == prev) print last
     prev = key
     last = $4
+  }
+  END {
+    for (i = 1; i <= count; i++) {
+      if (releases[i] in installed) print prerelease[i]
+    }
   }')"
 
   NVM_PROTECTED=" $(nvm_ls_current) "
@@ -5806,6 +5821,7 @@ nvm() {
         nvm_echo '  nvm uninstall --lts=<LTS name>              Uninstall using automatic alias for provided LTS line, if available.'
         nvm_echo '    --only=<categories>                       Only select from these version categories (see above)'
         nvm_echo '  nvm prune                                   Uninstall old versions, keeping the newest install per major version (per minor for 0.x), the current version, and any version an alias points to.'
+        nvm_echo '                                              Prereleases are eligible only when the exact final release is fully installed.'
         nvm_echo '                                              Versions that only an .nvmrc file needs are not detected.'
         nvm_echo '    --minor                                   Keep the newest install per minor version instead of per major version'
         nvm_echo '    --dry-run                                 Preview what would be removed, without prompting or deleting anything'

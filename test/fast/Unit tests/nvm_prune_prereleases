@@ -1,0 +1,72 @@
+#!/bin/sh
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create test directory'
+trap 'command rm -rf "${TEST_DIR}"' 0
+NVM_DIR="${TEST_DIR}/nvm dir"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+export NVM_DIR NVM_CACHE_DIR
+unset NVM_ONLY NVM_ONLY_SELECTED
+
+set -- --no-use
+\. ../../../nvm.sh
+
+for VERSION in iojs-v2.0.0 iojs-v2.0.0-rc.1 iojs-v3.0.0-rc.1 v3.0.0 v18.0.0 v18.0.0-rc.1 v18.1.0 \
+  v20.0.0 v20.0.0-rc.1 v20.0.0-rc.2 v20.0.0-rc.3 v22.0.0 v22.0.0-rc.1 v24.0.0-nightly20261101 v24.1.0 \
+  v27.0.0 v27.0.0-alpha.1.0.0 v28.0.0-alpha.1.0.0
+do
+  VERSION_DIR="$(nvm_version_path "${VERSION}")"
+  mkdir -p "${VERSION_DIR}/bin" || die "unable to create ${VERSION}"
+  printf '#!/bin/sh\nexit 0\n' > "${VERSION_DIR}/bin/node" || die "unable to write ${VERSION}"
+  cp "${VERSION_DIR}/bin/node" "${VERSION_DIR}/bin/node.exe" || die "unable to copy ${VERSION}"
+  chmod +x "${VERSION_DIR}/bin/node" "${VERSION_DIR}/bin/node.exe" || die "unable to chmod ${VERSION}"
+done
+INCOMPLETE="$(nvm_version_path 'v22.0.0')"
+: > "${INCOMPLETE}/bin/node"
+: > "${INCOMPLETE}/bin/node.exe"
+
+mkdir -p "${NVM_DIR}/alias" || die 'unable to create alias directory'
+printf 'v20.0.0-rc.2\n' > "${NVM_DIR}/alias/keep" || die 'unable to create alias'
+ln -s "$(nvm_version_path 'v20.0.0-rc.3')" "${NVM_DIR}/current" || die 'unable to create current symlink'
+
+for MODE in default --minor; do
+  # `v18.0.0` is only pruned by default, but its prerelease is pruned either way
+  EXPECTED_RELEASE='
+  v18.0.0'
+  set --
+  if [ "${MODE}" = '--minor' ]; then
+    EXPECTED_RELEASE=''
+    set -- --minor
+  fi
+  OUTPUT="$(nvm prune --dry-run "$@")" || die "dry run failed for ${MODE}"
+  EXPECTED="Pruning old versions...
+Dry run: nothing will be removed.
+These versions would be removed:${EXPECTED_RELEASE}
+  iojs-v2.0.0-rc.1
+  v18.0.0-rc.1
+  v20.0.0-rc.1"
+  [ "${OUTPUT}" = "${EXPECTED}" ] || die "${MODE}: unexpected dry-run output: ${OUTPUT}"
+  [ -d "$(nvm_version_path 'v20.0.0-rc.1')" ] || die 'dry run removed a prerelease'
+done
+
+# alphas are only considered when their category is selected
+OUTPUT="$(NVM_ONLY=alpha,lts,non-lts; export NVM_ONLY; nvm prune --dry-run --minor)" || die 'dry run failed with alphas'
+EXPECTED='Pruning old versions...
+Dry run: nothing will be removed.
+These versions would be removed:
+  v18.0.0-rc.1
+  v20.0.0-rc.1
+  v27.0.0-alpha.1.0.0'
+[ "${OUTPUT}" = "${EXPECTED}" ] || die "with alphas: unexpected dry-run output: ${OUTPUT}"
+
+nvm prune --force || die 'prune failed'
+for VERSION in iojs-v2.0.0-rc.1 v18.0.0 v18.0.0-rc.1 v20.0.0-rc.1; do
+  [ ! -d "$(nvm_version_path "${VERSION}")" ] || die "${VERSION} should have been removed"
+done
+# an io.js prerelease is not superseded by a node release with the same number
+for VERSION in iojs-v2.0.0 iojs-v3.0.0-rc.1 v3.0.0 v18.1.0 v20.0.0 v20.0.0-rc.2 v20.0.0-rc.3 \
+  v22.0.0 v22.0.0-rc.1 v24.0.0-nightly20261101 v24.1.0 v27.0.0 v27.0.0-alpha.1.0.0 v28.0.0-alpha.1.0.0
+do
+  [ -d "$(nvm_version_path "${VERSION}")" ] || die "${VERSION} should have been kept"
+done
