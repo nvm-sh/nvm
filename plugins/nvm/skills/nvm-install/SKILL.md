@@ -9,12 +9,12 @@ nvm is a POSIX shell **function**, not a binary. It must be **sourced** into the
 
 ## Preferred install / update
 
-Pin the install script to a release tag (example: `v0.41.0`):
+Pin the install script to a release tag (example: `v0.42.0`):
 
 ```sh
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash
 # or
-wget -qO- https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash
+wget -qO- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash
 ```
 
 The script clones/updates into `$NVM_DIR` (default `~/.nvm`, or `$XDG_CONFIG_HOME/nvm` when that env var is set) and appends source lines to a profile (`~/.bashrc`, `~/.zshrc`, `~/.profile`, etc.).
@@ -28,7 +28,7 @@ export NVM_DIR="$([ -z "${XDG_CONFIG_HOME-}" ] && printf %s "${HOME}/.nvm" || pr
 
 Useful installer knobs:
 
-- `NVM_DIR=...` — install location (no trailing slash)
+- `NVM_DIR=...` — install location (no trailing slash). Create a custom directory first, or the installer stops with "that directory does not exist"
 - `PROFILE=/path/to/file` — which profile to edit; `PROFILE=/dev/null` skips edits
 - `NODE_VERSION=...` — optionally install a Node version during setup
 - Append `--no-use` when sourcing `nvm.sh` to load nvm without activating the default Node version
@@ -39,7 +39,7 @@ Requires git ≥ 1.7.10:
 
 ```sh
 git clone https://github.com/nvm-sh/nvm.git "$HOME/.nvm"
-cd "$HOME/.nvm" && git checkout v0.41.0
+cd "$HOME/.nvm" && git checkout v0.42.0
 . ./nvm.sh
 ```
 

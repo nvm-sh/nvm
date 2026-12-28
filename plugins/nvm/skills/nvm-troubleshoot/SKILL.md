@@ -58,7 +58,17 @@ If `curl` cannot resolve `raw.githubusercontent.com` but IP connectivity works, 
 
 ## Alpine Linux
 
-Alpine uses musl. nvm requests musl builds when available; otherwise installs fall back to compiling from source. Ensure a compiler toolchain is present, or point at a mirror that provides musl binaries.
+Alpine uses musl, so nvm requests a musl build. nodejs.org publishes those only for some recent x64 releases (v24.20.0+ and v26.8.0+) and none for arm64. For other versions the download returns 404 and `nvm install` compiles from source, which needs build tools:
+
+```sh
+apk add -U curl bash ca-certificates openssl ncurses coreutils python3 make gcc g++ libgcc linux-headers grep util-linux binutils findutils
+```
+
+Or use prebuilt musl binaries from the unofficial builds project:
+
+```sh
+export NVM_NODEJS_ORG_MIRROR=https://unofficial-builds.nodejs.org/download/release
+```
 
 ## Docker / CI “node not found”
 
