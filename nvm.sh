@@ -5545,6 +5545,8 @@ nvm_ls_cached() {
   NVM_ARCH="$(nvm_get_arch)"
   local SUFFIX
   SUFFIX="${NVM_OS}-${NVM_ARCH}"
+  local NVM_CACHED_SLUG
+  local NVM_CACHED_VERSION
   local NVM_CACHED_PATTERN
   NVM_CACHED_PATTERN="$(nvm_ensure_version_prefix "${PATTERN%.}")"
   # match dots literally, so that `20.1.1` does not also match `v20.111.1`
@@ -5564,8 +5566,16 @@ nvm_ls_cached() {
     if [ -d "${NVM_CACHE_DIR_PATH}/bin" ]; then
       # shellcheck disable=SC2010
       command ls -1 "${NVM_CACHE_DIR_PATH}/bin" \
-        | nvm_grep "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}-${SUFFIX}\$" \
-        | command sed "s/-${SUFFIX}\$//"
+        | nvm_grep "^\\(node\\|iojs\\)-v[0-9][0-9.]*\\(-alpha\\.[0-9][0-9.]*\\)\\{0,1\\}-${NVM_OS}-" \
+        | nvm_grep -w -e "${NVM_CACHED_PATTERN}" \
+        | while IFS= read -r NVM_CACHED_SLUG; do
+          NVM_CACHED_VERSION="${NVM_CACHED_SLUG%%"-${NVM_OS}-"*}"
+          # some older versions are installed from another architecture's binary, like x64 on Apple Silicon
+          if [ "${NVM_CACHED_SLUG}" = "${NVM_CACHED_VERSION}-${SUFFIX}" ] \
+            || [ "${NVM_CACHED_SLUG}" = "$(nvm_get_download_slug "${NVM_CACHED_VERSION%%-*}" binary "${NVM_CACHED_VERSION#*-}")" ]; then
+            nvm_echo "${NVM_CACHED_VERSION}"
+          fi
+        done
     fi
     if [ -d "${NVM_CACHE_DIR_PATH}/src" ]; then
       # shellcheck disable=SC2010

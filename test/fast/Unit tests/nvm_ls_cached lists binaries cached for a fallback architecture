@@ -1,0 +1,78 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup() { [ -z "${TEST_DIR}" ] || command rm -rf "${TEST_DIR}"; }
+die() { echo "$@" >&2; exit 1; }
+trap 'cleanup' 0
+
+unset NVM_ONLY NVM_ONLY_SELECTED
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+export NVM_CACHE_DIR="${TEST_DIR}/cache"
+NVM_DIR="${TEST_DIR}"
+export NVM_DIR
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+# Mock the platform, not archive lookup.
+nvm_get_os() { nvm_echo "${TEST_OS}"; }
+nvm_get_arch() { nvm_echo "${TEST_ARCH}"; }
+nvm_get_artifact_compression() { nvm_echo tar.xz; }
+nvm_has_system_node() { return 1; }
+nvm_has_system_iojs() { return 1; }
+nvm_download() {
+  nvm_echo unexpected > "${TEST_DIR}/network-attempted"
+  return 1
+}
+
+assert_output() {
+  local EXPECTED
+  EXPECTED="$1"
+  shift
+  try "$@"
+  [ "_${CAPTURED_STDOUT}" = "_${EXPECTED}" ] || die "${TEST_OS}-${TEST_ARCH}: $*: expected >${EXPECTED}<, got >${CAPTURED_STDOUT}<"
+}
+
+for SLUG in iojs-v3.3.1-darwin-x64 node-v14.21.2-darwin-x64 node-v14.21.3-darwin-x64 \
+  node-v16.20.1-darwin-x64 node-v16.20.2-darwin-arm64 node-v22.11.0-linux-arm64 \
+  node-v0.12.17-linux-x64 node-v0.12.18-linux-arm-pi node-v4.9.1-linux-armv7l
+do
+  command mkdir -p "${NVM_CACHE_DIR}/bin/${SLUG}" \
+    && nvm_echo placeholder > "${NVM_CACHE_DIR}/bin/${SLUG}/${SLUG}.tar.xz" \
+    || die "could not cache ${SLUG}"
+done
+
+# On Apple Silicon, nvm downloads x64 binaries before v16, since there are no arm64 ones.
+TEST_OS=darwin
+TEST_ARCH=arm64
+assert_output 'iojs-v3.3.1
+v14.21.2
+v14.21.3
+v16.20.2' nvm_ls_cached
+assert_output 'v14.21.2
+v14.21.3' nvm_ls_cached 14
+assert_output 'v14.21.2' nvm_ls_cached 14.21.2
+assert_output 'v16.20.2' nvm_ls_cached 16
+assert_output 'iojs-v3.3.1' nvm_ls_cached iojs-
+
+# The offline installer resolves versions with it.
+assert_output 'v14.21.3' nvm_offline_version 14
+assert_output 'N/A' nvm_offline_version 16.20.1
+
+# In an x64 shell, only x64 binaries can be used.
+TEST_ARCH=x64
+assert_output 'iojs-v3.3.1
+v14.21.2
+v14.21.3
+v16.20.1' nvm_ls_cached
+
+# On 32-bit ARM, nvm downloads `arm-pi` binaries before v4.
+TEST_OS=linux
+TEST_ARCH=armv7l
+assert_output 'v0.12.18
+v4.9.1' nvm_ls_cached
+assert_output 'v0.12.18' nvm_offline_version 0.12
+
+[ ! -e "${TEST_DIR}/network-attempted" ] || die 'unexpected network access'
