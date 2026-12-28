@@ -5,13 +5,23 @@ cleanup () {
 }
 die () { echo "$@" ; exit 1; }
 
+# GitHub intermittently responds with a 503, so retry the downloads that should succeed
+download_with_retries () {
+  for attempt in 1 2 3 4 5; do
+    if nvm_download "$@"; then return 0; fi
+    echo "download failed, attempt ${attempt}/5" >&2
+    if [ "${attempt}" -lt 5 ]; then sleep $((attempt * 2)); fi
+  done
+  return 1
+}
+
 : nvm.sh
 \. ../../../nvm.sh
 
 set -ex
 
 # nvm_download install.sh
-nvm_download "https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh" >/dev/null || die "nvm_download unable to download install.sh"
+download_with_retries "https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh" >/dev/null || die "nvm_download unable to download install.sh"
 
 # nvm_download should fail to download wrong_install.sh
 ! nvm_download "https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/wrong_install.sh" >/dev/null || die "nvm_download should fail to download no existing file"
@@ -55,4 +65,4 @@ else
 fi
 
 # ensure quoted extra args remain quoted
-nvm_download "https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh" -o "; die quoted-command-not-quoted" || die 'command failed'
+download_with_retries "https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh" -o "; die quoted-command-not-quoted" || die 'command failed'
