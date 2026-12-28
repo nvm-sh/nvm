@@ -1,0 +1,70 @@
+#!/bin/sh
+
+ORIG_NVM_DIR="${NVM_DIR}"
+ORIG_PATH="${PATH}"
+TMP_DIR=''
+
+cleanup () {
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+  PATH="${ORIG_PATH}"
+  NVM_DIR="${ORIG_NVM_DIR}"
+  export NVM_DIR
+}
+
+die () { echo "$@" ; exit 1; }
+
+trap cleanup 0
+
+TMP_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TMP_DIR}/nvm"
+export NVM_DIR
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+# Prefix validation is unrelated to package relinking.
+nvm_die_on_prefix() { return 0; }
+
+# the global directory of the system version is not as deep as that of an nvm version
+SYSTEM_DIR="${TMP_DIR}/system"
+VERSION_DIR="${NVM_DIR}/versions/node/v22.0.0"
+make_fake_node v22.0.0 || die 'fake node v22.0.0 could not be made'
+mkdir -p "${SYSTEM_DIR}/bin" "${SYSTEM_DIR}/lib/node_modules" "${VERSION_DIR}/lib/node_modules" "${TMP_DIR}/my project" || die 'could not create directories'
+make_echo "${SYSTEM_DIR}/bin/node" v20.0.0 || die 'fake system node could not be made'
+PATH="${SYSTEM_DIR}/bin:${PATH}"
+ln -s "${TMP_DIR}/my project" "${SYSTEM_DIR}/lib/node_modules/linked" || die 'could not link the package in the system version'
+ln -s "${TMP_DIR}/my project" "${VERSION_DIR}/lib/node_modules/linked" || die 'could not link the package in v22.0.0'
+LINK_CALLS="${TMP_DIR}/link-calls"
+
+npm () {
+  GLOBAL_DIR="${SYSTEM_DIR}/lib"
+  TARGET='./../../my project'
+  if [ -n "${NVM_BIN-}" ]; then
+    GLOBAL_DIR="${NVM_BIN%/bin}/lib"
+    TARGET='./../../../../../my project'
+  fi
+  case "$1" in
+    --version) echo '10.0.0' ;;
+    list) printf '%s\n' "${GLOBAL_DIR}" "linked@1.0.0 -> ${TARGET}" ;;
+    root) echo "${GLOBAL_DIR}/node_modules" ;;
+    link) printf '%s:%s\n' "$(node -v)" "$(pwd -P)" >> "${LINK_CALLS}" ;;
+    *) return 1 ;;
+  esac
+}
+
+PROJECT_DIR="$(cd "${TMP_DIR}/my project" && pwd -P)" || die 'could not resolve the project directory'
+
+nvm use --silent v22.0.0 || die 'could not activate v22.0.0'
+nvm reinstall-packages system >/dev/null || die 'relinking from the system version failed'
+[ "$(cat "${LINK_CALLS}")" = "v22.0.0:${PROJECT_DIR}" ] || die "from the system version: got >$(cat "${LINK_CALLS}")<, expected >v22.0.0:${PROJECT_DIR}<"
+
+rm -f "${LINK_CALLS}"
+nvm use --silent system || die 'could not activate the system version'
+nvm reinstall-packages v22.0.0 >/dev/null || die 'relinking to the system version failed'
+[ "$(cat "${LINK_CALLS}")" = "v20.0.0:${PROJECT_DIR}" ] || die "to the system version: got >$(cat "${LINK_CALLS}")<, expected >v20.0.0:${PROJECT_DIR}<"

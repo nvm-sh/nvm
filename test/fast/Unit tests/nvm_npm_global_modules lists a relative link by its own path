@@ -1,0 +1,55 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm() { return 0; }
+nvm_npm() { printf '%s\n' "${MOCK_NPM_OUTPUT}"; }
+
+GLOBAL_DIR="${TEST_DIR}/global/lib"
+mkdir -p "${GLOBAL_DIR}/node_modules/@scope" "${TEST_DIR}/my project" "${TEST_DIR}/scoped" || die 'could not create directories'
+ln -s "${TEST_DIR}/my project" "${GLOBAL_DIR}/node_modules/linked" || die 'could not link the package'
+ln -s "${TEST_DIR}/scoped" "${GLOBAL_DIR}/node_modules/@scope/linked" || die 'could not link the scoped package'
+
+MOCK_NPM_OUTPUT="${GLOBAL_DIR}
+├── @scope/linked@1.0.0 -> ./../../scoped
+├── installed@1.0.0
+├── linked@1.0.0 -> ./../../my project
+└── npm@10.0.0"
+try nvm_npm_global_modules system
+EXPECTED="installed@1.0.0 //// ${GLOBAL_DIR}/node_modules/@scope/linked
+${GLOBAL_DIR}/node_modules/linked"
+[ "${CAPTURED_STDOUT}" = "${EXPECTED}" ] || die "relative links: got >${CAPTURED_STDOUT}<, expected >${EXPECTED}<"
+
+# npm prints the global directory like this when its path goes through a symlink
+ln -s "${TEST_DIR}/global" "${TEST_DIR}/global link" || die 'could not link the global directory'
+MOCK_NPM_OUTPUT="${TEST_DIR}/global link/lib -> ./
+└── linked@1.0.0 -> ./../../my project"
+try nvm_npm_global_modules system
+EXPECTED=" //// ${TEST_DIR}/global link/lib/node_modules/linked"
+[ "${CAPTURED_STDOUT}" = "${EXPECTED}" ] || die "symlinked global directory: got >${CAPTURED_STDOUT}<, expected >${EXPECTED}<"
+
+# npm before v7.15 prints an absolute target, which any version can follow
+MOCK_NPM_OUTPUT="${GLOBAL_DIR}
+└── linked@1.0.0 -> ${TEST_DIR}/my project"
+try nvm_npm_global_modules system
+EXPECTED=" //// ${TEST_DIR}/my project"
+[ "${CAPTURED_STDOUT}" = "${EXPECTED}" ] || die "absolute link: got >${CAPTURED_STDOUT}<, expected >${EXPECTED}<"
+
+MOCK_NPM_OUTPUT="${GLOBAL_DIR}
+└── other@1.0.0 -> ./../../other"
+try nvm_npm_global_modules system
+EXPECTED=' //// ./../../other'
+[ "${CAPTURED_STDOUT}" = "${EXPECTED}" ] || die "no link at that path: got >${CAPTURED_STDOUT}<, expected >${EXPECTED}<"
