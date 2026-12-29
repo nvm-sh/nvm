@@ -1,0 +1,46 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+HOME="${TEST_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}/alias/lts" "${HOME}" || die 'could not create test directories'
+unset NVM_ONLY NVM_ONLY_SELECTED
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+make_fake_node v997.0.0 || die 'could not make the fake node'
+nvm_echo 'lts/testing' > "${NVM_DIR}/alias/lts/*" || die 'could not make the lts/* alias'
+nvm_echo 'v998.0.0' > "${NVM_DIR}/alias/lts/testing" || die 'could not make the lts/testing alias'
+
+# $1 is the option, $2 is the alias it stands for
+check_reported() {
+  try_err nvm use "$1"
+  [ "${CAPTURED_EXIT_CODE}" = 3 ] || die "\`nvm use $1\` should exit 3; got ${CAPTURED_EXIT_CODE}"
+  case "${CAPTURED_STDERR}" in
+    *"N/A: version \"$2 -> v998.0.0\" is not yet installed."*"You need to run \`nvm install $2\` to install and use it."*) ;;
+    *) die "\`nvm use $1\` should report the missing version; got >${CAPTURED_STDERR}<" ;;
+  esac
+}
+
+nvm deactivate >/dev/null 2>&1
+check_reported --lts 'lts/*'
+check_reported --lts=testing lts/testing
+
+# an active version must not hide the missing one
+nvm use v997.0.0 >/dev/null 2>&1 || die 'could not use the installed version'
+check_reported --lts 'lts/*'
+check_reported --lts=testing lts/testing
+
+try_err nvm use --silent --lts
+[ "${CAPTURED_EXIT_CODE}" = 3 ] || die "\`nvm use --silent --lts\` should exit 3; got ${CAPTURED_EXIT_CODE}"
+[ -z "${CAPTURED_STDERR}" ] || die "\`nvm use --silent --lts\` should print nothing; got >${CAPTURED_STDERR}<"

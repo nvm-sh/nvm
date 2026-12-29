@@ -7078,7 +7078,8 @@ nvm() {
 
       if [ -n "${NVM_LTS-}" ]; then
         NVM_LTS="$(nvm_resolve_lts_name "${NVM_LTS}")"
-        NVM_VERSION="$(nvm_match_version "lts/${NVM_LTS:-*}")"
+        NVM_PROVIDED_VERSION="lts/${NVM_LTS:-*}"
+        NVM_VERSION="$(nvm_match_version "${NVM_PROVIDED_VERSION}")"
       elif [ -z "${NVM_PROVIDED_VERSION-}" ]; then
         { NVM_PROVIDED_VERSION="$(NVM_SILENT="${NVM_SILENT:-0}" nvm_rc_version 3>&1 1>&4)"; } 4>&1
         if [ -n "${NVM_PROVIDED_VERSION}" ]; then
