@@ -5403,11 +5403,18 @@ nvm_replace_literal() {
 nvm_sanitize_path() {
   local SANITIZED_PATH
   SANITIZED_PATH="${1-}"
-  if [ "_${SANITIZED_PATH}" != "_${NVM_DIR}" ]; then
-    SANITIZED_PATH="$(nvm_replace_literal "${SANITIZED_PATH}" "${NVM_DIR}" '${NVM_DIR}')"
+  # a trailing slash would be replaced too, joining the variable to the next path segment
+  local NVM_DIR_STRIPPED
+  NVM_DIR_STRIPPED="${NVM_DIR-}"
+  NVM_DIR_STRIPPED="${NVM_DIR_STRIPPED%"${NVM_DIR_STRIPPED##*[!/]}"}"
+  local HOME_STRIPPED
+  HOME_STRIPPED="${HOME-}"
+  HOME_STRIPPED="${HOME_STRIPPED%"${HOME_STRIPPED##*[!/]}"}"
+  if [ "_${SANITIZED_PATH}" != "_${NVM_DIR_STRIPPED}" ]; then
+    SANITIZED_PATH="$(nvm_replace_literal "${SANITIZED_PATH}" "${NVM_DIR_STRIPPED}" '${NVM_DIR}')"
   fi
-  if [ "_${SANITIZED_PATH}" != "_${HOME}" ]; then
-    SANITIZED_PATH="$(nvm_replace_literal "${SANITIZED_PATH}" "${HOME}" '${HOME}')"
+  if [ "_${SANITIZED_PATH}" != "_${HOME_STRIPPED}" ]; then
+    SANITIZED_PATH="$(nvm_replace_literal "${SANITIZED_PATH}" "${HOME_STRIPPED}" '${HOME}')"
   fi
   nvm_echo "${SANITIZED_PATH}"
 }

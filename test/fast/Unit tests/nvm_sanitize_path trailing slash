@@ -1,0 +1,41 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh
+
+# HOME with a trailing slash must not consume the separator after it
+HOME='/tmp/fakehome/'
+NVM_DIR='/tmp/fakehome/.nvm'
+OUTPUT="$(nvm_sanitize_path '/tmp/fakehome/other/file')"
+EXPECTED='${HOME}/other/file'
+[ "${OUTPUT}" = "${EXPECTED}" ] || die "HOME with trailing slash: expected >${EXPECTED}<, got >${OUTPUT}<"
+
+# NVM_DIR with a trailing slash behaves the same way
+HOME='/tmp/fakehome'
+NVM_DIR='/tmp/fakehome/.nvm/'
+OUTPUT="$(nvm_sanitize_path '/tmp/fakehome/.nvm/versions/node/v20.0.0')"
+EXPECTED='${NVM_DIR}/versions/node/v20.0.0'
+[ "${OUTPUT}" = "${EXPECTED}" ] || die "NVM_DIR with trailing slash: expected >${EXPECTED}<, got >${OUTPUT}<"
+
+# A path equal to the stripped HOME is left alone
+HOME='/tmp/fakehome/'
+NVM_DIR='/tmp/fakehome/.nvm'
+OUTPUT="$(nvm_sanitize_path '/tmp/fakehome')"
+[ "${OUTPUT}" = '/tmp/fakehome' ] || die "path equal to HOME should be left alone, got >${OUTPUT}<"
+
+# more than one trailing slash is stripped
+HOME='/tmp/fakehome//'
+NVM_DIR='/tmp/fakehome/.nvm//'
+OUTPUT="$(nvm_sanitize_path '/tmp/fakehome/other:/tmp/fakehome/.nvm/versions')"
+EXPECTED='${HOME}/other:${NVM_DIR}/versions'
+[ "${OUTPUT}" = "${EXPECTED}" ] || die "multiple trailing slashes: expected >${EXPECTED}<, got >${OUTPUT}<"
+
+# a HOME of `/` must not replace every separator
+HOME='/'
+NVM_DIR='/opt/nvm'
+OUTPUT="$(nvm_sanitize_path '/usr/bin:/opt/nvm/versions')"
+EXPECTED='/usr/bin:${NVM_DIR}/versions'
+[ "${OUTPUT}" = "${EXPECTED}" ] || die "HOME is /: expected >${EXPECTED}<, got >${OUTPUT}<"
