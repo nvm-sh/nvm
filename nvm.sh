@@ -7364,14 +7364,23 @@ nvm() {
       NVM_ONLY_SELECTED='alpha,lts,non-lts,iojs'
 
       if [ "${NVM_SILENT:-0}" -ne 1 ]; then
+        local NVM_EXEC_NPM_VERSION
+        # this only looks up npm, so the `current` symlink has to stay on the active version
+        NVM_EXEC_NPM_VERSION="$(
+          if [ "_${NVM_VERSION}" = '_system' ]; then
+            nvm use --silent system
+          else
+            nvm_use_resolved_version --no-symlink "$(nvm_version "${NVM_VERSION}")" 1
+          fi && nvm_print_npm_version
+        )" ||:
         if [ "${NVM_LTS-}" = '*' ]; then
-          nvm_echo "Running node latest LTS -> $(nvm_version "${NVM_VERSION}")$(nvm use --silent "${NVM_VERSION}" && nvm_print_npm_version)"
+          nvm_echo "Running node latest LTS -> $(nvm_version "${NVM_VERSION}")${NVM_EXEC_NPM_VERSION}"
         elif [ -n "${NVM_LTS-}" ]; then
-          nvm_echo "Running node LTS \"${NVM_LTS-}\" -> $(nvm_version "${NVM_VERSION}")$(nvm use --silent "${NVM_VERSION}" && nvm_print_npm_version)"
+          nvm_echo "Running node LTS \"${NVM_LTS-}\" -> $(nvm_version "${NVM_VERSION}")${NVM_EXEC_NPM_VERSION}"
         elif nvm_is_iojs_version "${NVM_VERSION}"; then
-          nvm_echo "Running io.js $(nvm_strip_iojs_prefix "${NVM_VERSION}")$(nvm use --silent "${NVM_VERSION}" && nvm_print_npm_version)"
+          nvm_echo "Running io.js $(nvm_strip_iojs_prefix "${NVM_VERSION}")${NVM_EXEC_NPM_VERSION}"
         else
-          nvm_echo "Running node ${NVM_VERSION}$(nvm use --silent "${NVM_VERSION}" && nvm_print_npm_version)"
+          nvm_echo "Running node ${NVM_VERSION}${NVM_EXEC_NPM_VERSION}"
         fi
       fi
       NVM_ONLY_SELECTED="${NVM_ONLY_SELECTED}" NODE_VERSION="${NVM_VERSION}" "${NVM_DIR}/nvm-exec" "$@"

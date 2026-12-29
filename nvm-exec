@@ -8,10 +8,10 @@ unset NVM_CD_FLAGS
 \. "$DIR/nvm.sh" --no-use
 
 if [ -n "$NODE_VERSION" ]; then
-  nvm use -- "$NODE_VERSION" > /dev/null || exit 127
+  NVM_SYMLINK_CURRENT='' nvm use -- "$NODE_VERSION" > /dev/null || exit 127
 else
   { NVM_RC_VERSION="$(nvm_rc_version 3>&1 1>&4)"; } 4>&1 && nvm_ensure_version_installed "$NVM_RC_VERSION";
-  if ! nvm use >/dev/null 2>&1; then
+  if ! NVM_SYMLINK_CURRENT='' nvm use >/dev/null 2>&1; then
     nvm_err 'nvm-exec: unable to select a node version'
     # shellcheck disable=SC2016
     nvm_err '  Set `NODE_VERSION` (e.g. `NODE_VERSION=default`), or add an `.nvmrc` file.'

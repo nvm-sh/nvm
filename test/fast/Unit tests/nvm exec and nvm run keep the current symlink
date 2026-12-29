@@ -1,0 +1,77 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+REPO_DIR="$(cd ../../.. && pwd)"
+NVM_DIR="${TEST_DIR}/nvm"
+HOME="${TEST_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}" "${HOME}" "${TEST_DIR}/project" || die 'could not create test directories'
+cp "${REPO_DIR}/nvm.sh" "${REPO_DIR}/nvm-exec" "${NVM_DIR}/" || die 'could not copy nvm'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG NODE_VERSION
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+for VERSION in v20.0.0 v22.0.0; do
+  make_fake_node "${VERSION}" || die "could not make fake node ${VERSION}"
+  make_echo "$(nvm_version_path "${VERSION}")/bin/node" "${VERSION}" || die "could not make a node executable for ${VERSION}"
+  make_echo "$(nvm_version_path "${VERSION}")/bin/npm" '10.0.0' || die "could not make an npm executable for ${VERSION}"
+done
+mkdir -p "$(nvm_alias_path)/lts" || die 'could not create the LTS alias directory'
+nvm_make_alias 'lts/*' lts/iron || die 'could not create alias lts/*'
+nvm_make_alias lts/iron v20.0.0 || die 'could not create alias lts/iron'
+
+assert_current() {
+  [ "$(readlink "${NVM_DIR}/current")" = "$(nvm_version_path "$1")" ] \
+    || die "$2: expected the current symlink to point to $1; got $(readlink "${NVM_DIR}/current")"
+}
+
+assert_runs_v20() {
+  try "$@"
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || die "\`$*\` failed with exit code ${CAPTURED_EXIT_CODE}"
+  case "${CAPTURED_STDOUT}" in
+    *v20.0.0) ;;
+    *) die "\`$*\` did not run v20.0.0; got >${CAPTURED_STDOUT}<" ;;
+  esac
+  assert_current v22.0.0 "\`$*\`"
+}
+
+NVM_SYMLINK_CURRENT=true
+export NVM_SYMLINK_CURRENT
+nvm use --silent v22.0.0 || die 'could not activate v22.0.0'
+assert_current v22.0.0 '`nvm use`'
+
+assert_runs_v20 nvm exec 20 node
+assert_runs_v20 nvm exec --silent 20 node
+assert_runs_v20 nvm exec --lts node
+assert_runs_v20 nvm exec --lts=iron node
+assert_runs_v20 nvm run 20
+assert_runs_v20 nvm run --silent 20
+
+# `nvm-exec` can also be run directly, with `NODE_VERSION` or an .nvmrc
+assert_runs_v20 env NODE_VERSION=20 "${NVM_DIR}/nvm-exec" node
+echo 20 > "${TEST_DIR}/project/.nvmrc" || die 'could not write .nvmrc'
+cd "${TEST_DIR}/project" || die 'could not enter the project directory'
+assert_runs_v20 "${NVM_DIR}/nvm-exec" node
+
+# the command still gets the setting
+OUTPUT="$(nvm exec --silent 20 sh -c 'echo "${NVM_SYMLINK_CURRENT-}"')"
+[ "${OUTPUT}" = 'true' ] || die "the command should inherit NVM_SYMLINK_CURRENT; got >${OUTPUT}<"
+[ "${NVM_SYMLINK_CURRENT}" = 'true' ] || die 'NVM_SYMLINK_CURRENT changed in the calling shell'
+
+OUTPUT="$(readonly NVM_SYMLINK_CURRENT; nvm exec 20 node 2>&1)"
+EXPECTED_OUTPUT='Running node v20.0.0 (npm v10.0.0)
+v20.0.0'
+[ "${OUTPUT}" = "${EXPECTED_OUTPUT}" ] || die "readonly NVM_SYMLINK_CURRENT: expected >${EXPECTED_OUTPUT}<; got >${OUTPUT}<"
+assert_current v22.0.0 'readonly NVM_SYMLINK_CURRENT'
+
+nvm use --silent v20.0.0 || die 'could not activate v20.0.0'
+assert_current v20.0.0 '`nvm use` afterwards'
