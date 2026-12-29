@@ -5005,6 +5005,10 @@ nvm_npm_global_modules() {
     # if this version's npm was uninstalled, another one on the PATH may run, and may have its own prefix
     if [ "${2-}" = '--resolved' ] && [ "${VERSION}" != 'system' ]; then
       npm_config_prefix="$(nvm_version_path "${VERSION}")"
+      # on Windows, npm's prefix is the directory of node.exe, and Cygwin does not convert it for npm
+      if [ "_$(nvm_get_os)" = '_win' ]; then
+        npm_config_prefix="$(command cygpath -m "${npm_config_prefix}/bin")"
+      fi
       export npm_config_prefix
     fi
     # npm list can emit a usable tree before reporting dependency problems.
