@@ -1,0 +1,33 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) command rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
+export NVM_DIR="${TEST_DIR}/nvm"
+mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh
+
+# most Linux systems do not have this locale, but glibc can build it without root
+if ! command locale -a 2>/dev/null | command grep -q '^tr_TR\.\(utf8\|UTF-8\)$'; then
+  command localedef -i tr_TR -f UTF-8 "${TEST_DIR}/tr_TR.UTF-8" >/dev/null 2>&1
+  [ -f "${TEST_DIR}/tr_TR.UTF-8/LC_CTYPE" ] || { echo 'no Turkish locale is available; skipping'; exit 0; }
+  export LOCPATH="${TEST_DIR}"
+fi
+export LC_ALL=tr_TR.UTF-8
+
+INDEX_TAB="$PWD/mocks/nodejs.org-dist-index.tab"
+
+nvm_record_lts_status < "${INDEX_TAB}" || die 'nvm_record_lts_status failed'
+
+OUTPUT="$(LC_ALL=C command awk '$1 == "v20.9.0" { print $2 }' "$(nvm_lts_status_path)")"
+[ "_${OUTPUT}" = '_iron' ] || die "the recorded LTS status of v20.9.0 is >${OUTPUT}<, expected >iron<"

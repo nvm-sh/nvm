@@ -3157,7 +3157,7 @@ nvm_record_lts_status() {
   local NVM_LTS_STATUS_TMP
   NVM_LTS_STATUS_TMP="$(command mktemp "${NVM_LTS_STATUS_PATH}.XXXXXX" 2>/dev/null)" || return 1
   # anything without a full row, like an error page, is not an index
-  if NVM_LTS_STATUS_PATH="${NVM_LTS_STATUS_PATH}" command awk '
+  if NVM_LTS_STATUS_PATH="${NVM_LTS_STATUS_PATH}" LC_ALL=C command awk '
     BEGIN { previous = ENVIRON["NVM_LTS_STATUS_PATH"] }
     NF >= 10 && $1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+/ {
       if (!($1 in lts)) { versions[++rows] = $1 }
@@ -3335,7 +3335,8 @@ nvm_ls_remote_index_tab() {
   local LTS_ALIAS
   local LTS_VERSION
   command mkdir -p "$(nvm_alias_path)/lts"
-  { command awk '{
+  # in a Turkish locale, awk does not lowercase the "I" in "Iron" to "i"
+  { LC_ALL=C command awk '{
         if ($10 ~ /^\-?$/) { next }
         if (tolower($10) !~ /^[a-z0-9][a-z0-9._-]*$/) { next }
         if ($10 && !a[tolower($10)]++) {
@@ -3370,7 +3371,7 @@ EOF
     LTS="${LTS#lts/}"
   fi
 
-  VERSIONS="$( { command awk -v lts="${LTS-}" -v flavor="${FLAVOR}" -v only=",${NVM_ONLY_SELECTED:-${NVM_ONLY:-lts,non-lts,iojs}}," -v pattern="${PATTERN-}" '{
+  VERSIONS="$( { LC_ALL=C command awk -v lts="${LTS-}" -v flavor="${FLAVOR}" -v only=",${NVM_ONLY_SELECTED:-${NVM_ONLY:-lts,non-lts,iojs}}," -v pattern="${PATTERN-}" '{
         if (!$1) { next }
         if (flavor == "iojs") { category = "iojs" }
         else if ($1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+\.[0-9]+\.[0-9]+$/) {
