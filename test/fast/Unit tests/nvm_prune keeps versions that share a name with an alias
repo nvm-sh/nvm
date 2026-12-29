@@ -1,0 +1,39 @@
+#!/bin/sh
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create test directory'
+trap 'command rm -rf "${TEST_DIR}"' 0
+NVM_DIR="${TEST_DIR}/nvm dir"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+export NVM_DIR NVM_CACHE_DIR
+
+set -- --no-use
+\. ../../../nvm.sh
+set --
+
+for VERSION in v16.0.0 v16.1.0 v18.0.0 v18.1.0 v24.1.0; do
+  VERSION_DIR="$(nvm_version_path "${VERSION}")"
+  mkdir -p "${VERSION_DIR}/bin" || die "unable to create ${VERSION}"
+  printf '#!/bin/sh\nexit 0\n' > "${VERSION_DIR}/bin/node" || die "unable to write ${VERSION}"
+  cp "${VERSION_DIR}/bin/node" "${VERSION_DIR}/bin/node.exe" || die "unable to copy ${VERSION}"
+  chmod +x "${VERSION_DIR}/bin/node" "${VERSION_DIR}/bin/node.exe" || die "unable to chmod ${VERSION}"
+done
+
+# `nvm uninstall v18.0.0` would uninstall v24.1.0
+mkdir -p "${NVM_DIR}/alias" || die 'unable to create alias directory'
+printf 'v24.1.0\n' > "${NVM_DIR}/alias/v18.0.0" || die 'unable to create a version-named alias'
+
+OUTPUT="$(nvm prune --force)" || die "prune failed: ${OUTPUT}"
+EXPECTED='Pruning old versions...
+These versions will be removed:
+  v16.0.0
+Uninstalled v16.0.0.
+Pruned 1 version(s).'
+[ "${OUTPUT}" = "${EXPECTED}" ] || die "unexpected output: ${OUTPUT}"
+
+[ ! -d "$(nvm_version_path 'v16.0.0')" ] || die 'v16.0.0 should have been removed'
+for VERSION in v16.1.0 v18.0.0 v18.1.0 v24.1.0; do
+  [ -d "$(nvm_version_path "${VERSION}")" ] || die "${VERSION} should have been kept"
+done
+[ -f "${NVM_DIR}/alias/v18.0.0" ] || die 'the alias should have been kept'

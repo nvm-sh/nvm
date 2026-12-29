@@ -3058,6 +3058,8 @@ EOF
   while IFS= read -r NVM_PRUNE_VERSION; do
     case "${NVM_PRUNE_VERSION}" in '') continue ;; esac
     case "${NVM_PROTECTED}" in *" ${NVM_PRUNE_VERSION} "*) continue ;; esac
+    # `nvm uninstall` resolves aliases first, so it would uninstall what an alias with this name points to
+    [ ! -f "${NVM_ALIAS_DIR}/${NVM_PRUNE_VERSION}" ] || continue
     nvm_is_version_installed "${NVM_PRUNE_VERSION}" || continue
     NVM_VERSION_PATH="$(nvm_version_path "${NVM_PRUNE_VERSION}")"
     # Another shell may have pointed the NVM_SYMLINK_CURRENT symlink here.
