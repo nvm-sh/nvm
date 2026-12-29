@@ -1,0 +1,38 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}/alias/lts" || die 'could not create NVM_DIR'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+make_fake_node v20.0.0 || die 'could not make fake node v20.0.0'
+nvm_make_alias work v20.0.0 || die 'could not create alias work'
+nvm_make_alias lts/iron v20.0.0 || die 'could not create alias lts/iron'
+
+try nvm_list_aliases
+EXPECTED="${CAPTURED_STDOUT}"
+case "${EXPECTED}" in
+  *'work -> v20.0.0'*'lts/iron -> v20.0.0'*) ;;
+  *) die "nvm_list_aliases should list both aliases; got >${EXPECTED}<" ;;
+esac
+try nvm_list_aliases work
+EXPECTED_WORK="${CAPTURED_STDOUT}"
+
+set -o noglob
+try nvm_list_aliases
+[ "${CAPTURED_STDOUT}" = "${EXPECTED}" ] || die "nvm_list_aliases with noglob: expected >${EXPECTED}<; got >${CAPTURED_STDOUT}<"
+try nvm_list_aliases work
+[ "${CAPTURED_STDOUT}" = "${EXPECTED_WORK}" ] || die "nvm_list_aliases work with noglob: expected >${EXPECTED_WORK}<; got >${CAPTURED_STDOUT}<"
+nvm_list_aliases >/dev/null
+[ -n "$(set -o | command grep 'noglob.*on')" ] || die 'nvm_list_aliases changed noglob'

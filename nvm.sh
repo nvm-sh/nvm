@@ -2267,6 +2267,7 @@ nvm_list_aliases() {
 
   nvm_is_zsh && setopt local_options nonomatch
   (
+    set +o noglob
     local ALIAS_PATH
     # background jobs are explicit subshells: bash 3.2 otherwise drops output from nested `command` calls in them
     for ALIAS_PATH in "${NVM_ALIAS_DIR}/${ALIAS}"*; do
@@ -2289,6 +2290,7 @@ nvm_list_aliases() {
   ) | command sort
 
   (
+    set +o noglob
     local LTS_ALIAS
     # shellcheck disable=SC2030,SC2031 # (https://github.com/koalaman/shellcheck/issues/2217)
     for ALIAS_PATH in "${NVM_ALIAS_DIR}/lts/${ALIAS}"*; do
