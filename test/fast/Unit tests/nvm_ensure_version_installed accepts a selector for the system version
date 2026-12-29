@@ -1,0 +1,47 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+cleanup () {
+  [ -n "${TEST_DIR-}" ] && command rm -rf "${TEST_DIR}"
+}
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not make a temporary directory'
+
+set -- --no-use
+\. ../../../nvm.sh
+
+NVM_DIR="${TEST_DIR}/nvm"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+export NVM_DIR NVM_CACHE_DIR
+mkdir -p "${NVM_DIR}/alias" "${NVM_CACHE_DIR}" || die 'could not make the test directories'
+nvm_make_alias my-system system || die 'could not make the alias'
+
+check() {
+  OUTPUT="$(nvm_ensure_version_installed "${1}" 2>&1)"
+  EXIT_CODE=$?
+  [ "_${OUTPUT}" = "_${3}" ] || die "'nvm_ensure_version_installed ${1}' ${4}: expected >${3}<, got >${OUTPUT}<"
+  [ "_${EXIT_CODE}" = "_${2}" ] || die "'nvm_ensure_version_installed ${1}' ${4}: expected exit code ${2}, got ${EXIT_CODE}"
+}
+
+nvm_has_system_node() { return 0; }
+nvm_has_system_iojs() { return 1; }
+
+nvm_ls_current() { nvm_echo 'system'; }
+check current 0 '' 'with the system version active'
+check my-system 0 '' 'with the system version active'
+
+nvm_ls_current() { nvm_echo 'none'; }
+check current 1 'N/A: no current version of node is active.' 'with no version active'
+check my-system 0 '' 'with no version active'
+
+# an alias to a system version that does not exist is still rejected
+nvm_has_system_node() { return 1; }
+OUTPUT="$(nvm_ensure_version_installed my-system 2>&1)"
+EXIT_CODE=$?
+[ "_${EXIT_CODE}" = '_1' ] || die "expected an alias to a missing system version to exit with 1, got ${EXIT_CODE}: ${OUTPUT}"
+case "${OUTPUT}" in
+  'N/A: '*) ;;
+  *) die "expected an alias to a missing system version to be reported as N/A, got >${OUTPUT}<" ;;
+esac

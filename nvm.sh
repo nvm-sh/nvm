@@ -1445,6 +1445,10 @@ nvm_ensure_version_installed() {
   local NVM_EXIT_CODE
   NVM_LOCAL_VERSION="$(nvm_version "${NVM_PROVIDED_VERSION}")"
   NVM_EXIT_CODE="$?"
+  # `current`, or an alias, can resolve to the system version, which has no directory to look for
+  if [ "${NVM_LOCAL_VERSION}" = 'system' ]; then
+    return 0
+  fi
   local NVM_VERSION_DIR
   if [ "${NVM_EXIT_CODE}" != "0" ] || ! nvm_is_version_installed "${NVM_LOCAL_VERSION}"; then
     if nvm_explain_excluded_version "${NVM_PROVIDED_VERSION}"; then
