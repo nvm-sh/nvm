@@ -1,0 +1,42 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+cleanup () {
+  [ -n "${TEST_DIR-}" ] && command rm -rf "${TEST_DIR}"
+}
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not make a temporary directory'
+
+set -- --no-use
+\. ../../../nvm.sh
+set --
+
+NVM_DIR="${TEST_DIR}/nvm"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+export NVM_DIR NVM_CACHE_DIR
+mkdir -p "${NVM_DIR}/alias/lts" "${NVM_CACHE_DIR}" || die 'could not make the test directories'
+nvm_echo 'lts/testing' > "${NVM_DIR}/alias/lts/*" || die 'could not make the lts/* alias'
+nvm_echo 'v998.0.0' > "${NVM_DIR}/alias/lts/testing" || die 'could not make the lts/testing alias'
+
+# $1 is the version, $2 is how the hint should write it
+check_hint() {
+  OUTPUT="$(nvm_ensure_version_installed "${1}" 2>&1)"
+  EXIT_CODE=$?
+  [ "_${EXIT_CODE}" = '_1' ] || die "'nvm_ensure_version_installed ${1}' should exit with 1, got ${EXIT_CODE}"
+  EXPECTED="You need to run \`nvm install ${2}\` to install and use it."
+  HINT="$(nvm_echo "${OUTPUT}" | command tail -1)"
+  [ "_${HINT}" = "_${EXPECTED}" ] || die "'nvm_ensure_version_installed ${1}': expected >${EXPECTED}<, got >${HINT}<"
+}
+
+# `lts/*` is also a glob, so it is quoted; nothing else is
+check_hint 'lts/*' "'lts/*'"
+check_hint lts/testing lts/testing
+check_hint lts/-1 lts/-1
+check_hint 999 999
+
+# only the command is quoted, not the version it describes
+OUTPUT="$(nvm_ensure_version_installed 'lts/*' 2>&1 | command head -1)"
+EXPECTED='N/A: version "lts/* -> v998.0.0" is not yet installed.'
+[ "_${OUTPUT}" = "_${EXPECTED}" ] || die "expected >${EXPECTED}<, got >${OUTPUT}<"

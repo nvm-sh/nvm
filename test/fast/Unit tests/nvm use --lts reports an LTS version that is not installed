@@ -22,24 +22,24 @@ make_fake_node v997.0.0 || die 'could not make the fake node'
 nvm_echo 'lts/testing' > "${NVM_DIR}/alias/lts/*" || die 'could not make the lts/* alias'
 nvm_echo 'v998.0.0' > "${NVM_DIR}/alias/lts/testing" || die 'could not make the lts/testing alias'
 
-# $1 is the option, $2 is the alias it stands for
+# $1 is the option, $2 is the alias it stands for, $3 is how the hint writes it
 check_reported() {
   try_err nvm use "$1"
   [ "${CAPTURED_EXIT_CODE}" = 3 ] || die "\`nvm use $1\` should exit 3; got ${CAPTURED_EXIT_CODE}"
   case "${CAPTURED_STDERR}" in
-    *"N/A: version \"$2 -> v998.0.0\" is not yet installed."*"You need to run \`nvm install $2\` to install and use it."*) ;;
+    *"N/A: version \"$2 -> v998.0.0\" is not yet installed."*"You need to run \`nvm install $3\` to install and use it."*) ;;
     *) die "\`nvm use $1\` should report the missing version; got >${CAPTURED_STDERR}<" ;;
   esac
 }
 
 nvm deactivate >/dev/null 2>&1
-check_reported --lts 'lts/*'
-check_reported --lts=testing lts/testing
+check_reported --lts 'lts/*' "'lts/*'"
+check_reported --lts=testing lts/testing lts/testing
 
 # an active version must not hide the missing one
 nvm use v997.0.0 >/dev/null 2>&1 || die 'could not use the installed version'
-check_reported --lts 'lts/*'
-check_reported --lts=testing lts/testing
+check_reported --lts 'lts/*' "'lts/*'"
+check_reported --lts=testing lts/testing lts/testing
 
 try_err nvm use --silent --lts
 [ "${CAPTURED_EXIT_CODE}" = 3 ] || die "\`nvm use --silent --lts\` should exit 3; got ${CAPTURED_EXIT_CODE}"

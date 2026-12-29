@@ -1495,6 +1495,10 @@ nvm_ensure_version_installed() {
     if [ "${NVM_PROVIDED_VERSION}" = 'lts' ]; then
       nvm_err '`lts` is not an alias - you may need to run `nvm install --lts` to install and `nvm use --lts` to use it.'
     elif [ "${NVM_IS_VERSION_FROM_NVMRC}" != '1' ]; then
+      if [ "${NVM_PROVIDED_VERSION}" = 'lts/*' ]; then
+        # unquoted, it is a glob, which zsh rejects when no file matches it
+        NVM_PROVIDED_VERSION="'lts/*'"
+      fi
       nvm_err "You need to run \`nvm install ${NVM_PROVIDED_VERSION}\` to install and use it."
     else
       nvm_err 'You need to run `nvm install` to install and use the node version specified in `.nvmrc`.'
