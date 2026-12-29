@@ -1,0 +1,53 @@
+#!/bin/sh
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+TEST_DIR="$(mktemp -d)" || die 'unable to create test directory'
+trap 'command rm -rf "${TEST_DIR}"' 0
+NVM_DIR="${TEST_DIR}/nvm dir"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+export NVM_DIR NVM_CACHE_DIR
+
+set -- --no-use
+\. ../../../nvm.sh
+set --
+
+make_installed() {
+  mkdir -p "$1/bin" || die "unable to create >$1<"
+  printf '#!/bin/sh\nexit 0\n' > "$1/bin/node" || die "unable to write >$1<"
+  cp "$1/bin/node" "$1/bin/node.exe" || die "unable to copy >$1<"
+  chmod +x "$1/bin/node" "$1/bin/node.exe" || die "unable to chmod >$1<"
+}
+
+for VERSION in v18.0.0 v18.1.0 v20.1.0 v22.0.0-rc.1 v24.0.0-rc.1 v24.0.0 iojs-v3.3.1; do
+  make_installed "$(nvm_version_path "${VERSION}")"
+done
+
+# each of these contains a version that is the newest in its group, or has no release
+COPY_18="$(nvm_version_path 'v18.1.0') copy"
+COPY_20="$(nvm_version_path 'v20.1.0') "
+COPY_22="$(nvm_version_path 'v22.0.0-rc.1') v22.0.0"
+COPY_IOJS="$(nvm_version_path 'iojs-v3.3.1') copy"
+for COPY in "${COPY_18}" "${COPY_20}" "${COPY_22}" "${COPY_IOJS}"; do
+  make_installed "${COPY}"
+done
+
+OUTPUT="$(nvm prune --force)" || die "prune failed: ${OUTPUT}"
+EXPECTED='Pruning old versions...
+These versions will be removed:
+  v18.0.0
+  v24.0.0-rc.1
+Uninstalled v18.0.0.
+Uninstalled v24.0.0-rc.1.
+Pruned 2 version(s).'
+[ "${OUTPUT}" = "${EXPECTED}" ] || die "unexpected output: ${OUTPUT}"
+
+for VERSION in v18.0.0 v24.0.0-rc.1; do
+  [ ! -d "$(nvm_version_path "${VERSION}")" ] || die "${VERSION} should have been removed"
+done
+for VERSION in v18.1.0 v20.1.0 v22.0.0-rc.1 v24.0.0 iojs-v3.3.1; do
+  [ -d "$(nvm_version_path "${VERSION}")" ] || die "${VERSION} should have been kept"
+done
+for COPY in "${COPY_18}" "${COPY_20}" "${COPY_22}" "${COPY_IOJS}"; do
+  [ -d "${COPY}" ] || die ">${COPY}< should have been kept"
+done

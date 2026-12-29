@@ -3006,17 +3006,15 @@ nvm_prune() {
   fi
 
   # Every complete release except the newest in its group, plus prereleases with an exact complete release.
+  # Nothing may follow the version, so a directory like `v20.1.0 copy` does not count as another v20.1.0.
   NVM_CANDIDATES="$(nvm_ls | command awk '{
-    if ($1 == "system") next
-    for (i = 1; i <= NF; i++) {
-      if ($i ~ /^(iojs-)?v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$/) {
-        v = $i
-        sub(/^(iojs-)?v/, "", v)
-        sub(/-.*/, "", v)
-        split(v, p, ".")
-        print p[1], p[2], p[3], $i
-      }
-    }
+    sub(/^(->)? */, "")
+    if ($0 !~ /^(iojs-)?v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$/) next
+    v = $0
+    sub(/^(iojs-)?v/, "", v)
+    sub(/-.*/, "", v)
+    split(v, p, ".")
+    print p[1], p[2], p[3], $0
   }' | while IFS= read -r NVM_PRUNE_VERSION; do
     if nvm_validate_install "${NVM_PRUNE_VERSION##* }" 2>/dev/null; then
       nvm_echo "${NVM_PRUNE_VERSION}"
