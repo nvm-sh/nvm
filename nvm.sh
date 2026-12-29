@@ -1859,7 +1859,7 @@ nvm_normalize_lts() {
       NVM_ALIAS_DIR="$(nvm_alias_path)"
       local NVM_LTS_ALIAS
       NVM_LTS_ALIAS="$(command ls "${NVM_ALIAS_DIR}/lts" | command tail -n "${NVM_LTS_INDEX}" | command head -n 1)"
-      if [ "${NVM_LTS_ALIAS}" != '*' ]; then
+      if [ -n "${NVM_LTS_ALIAS}" ] && [ "${NVM_LTS_ALIAS}" != '*' ]; then
         nvm_echo "lts/${NVM_LTS_ALIAS}"
       else
         nvm_err 'That many LTS releases do not exist yet.'

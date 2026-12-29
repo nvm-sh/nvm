@@ -3,7 +3,7 @@
 # shellcheck disable=SC2329
 
 cleanup() {
-  unset -f nvm_download row node_index iojs_index header_only_index filtered_index mixed_case_index
+  unset -f nvm_download row node_index iojs_index header_only_index filtered_index mixed_case_index non_lts_index
   unset NVM_LTS NVM_ONLY NVM_ONLY_SELECTED NVM_NODEJS_ORG_MIRROR NVM_IOJS_ORG_MIRROR
   case "${TEST_DIR-}" in
     /*) rm -rf "${TEST_DIR}" ;;
@@ -68,6 +68,11 @@ filtered_index() {
   row junkv1.2.3 Krypton
   row v1.2.3junk Krypton
   row v24.2.0 .hidden
+}
+
+non_lts_index() {
+  row version lts
+  row v26.0.0 -
 }
 
 mixed_case_index() {
@@ -274,6 +279,15 @@ for CASE in 'empty|header_only_index' 'filtered|filtered_index'; do
   [ "_$(command ls -A "${NVM_DIR}/alias/lts")" = '_' ] || die "${FIXTURE}: LTS aliases were written"
   [ ! -e "${NVM_DIR}/.lts-status" ] || die "${FIXTURE}: LTS status was recorded"
 done
+
+# With no LTS rows, an offset must not fall back to listing non-LTS releases.
+NVM_DIR="${TEST_DIR}/empty"
+FIXTURE=non_lts_index
+NVM_LTS='-1'
+try nvm_ls_remote_index_tab node std ''
+[ "_${CAPTURED_EXIT_CODE}" = '_2' ] || die "no LTS releases: expected exit 2, got >${CAPTURED_EXIT_CODE}<"
+[ "_${CAPTURED_STDOUT}" = '_' ] || die "no LTS releases: expected no stdout, got >${CAPTURED_STDOUT}<"
+unset NVM_LTS
 
 # LTS aliases are deduplicated case-insensitively: the first row of a codename wins
 NVM_DIR="${TEST_DIR}/mixed"
