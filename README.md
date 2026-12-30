@@ -696,6 +696,8 @@ nvm alias default --lts node # this refers to the latest installed LTS version o
 nvm alias default --lts=jod 22 # this refers to the latest installed v22.x version of node from the "jod" LTS line
 ```
 
+If `default` points to `lts/*` and the latest LTS version is not installed, new shells use the latest LTS version that is.
+
 nvm records the LTS status of every version each time it downloads the list of available versions, so `--lts` aliases know which installed versions are LTS.
 
 ### Use a mirror of node binaries

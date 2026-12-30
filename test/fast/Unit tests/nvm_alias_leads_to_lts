@@ -1,0 +1,33 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}/alias/lts" || die 'could not create alias dir'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm_echo 'lts/krypton' > "${NVM_DIR}/alias/lts/*" || die 'could not make the lts/* alias'
+nvm_echo 'v24.12.0' > "${NVM_DIR}/alias/lts/krypton" || die 'could not make the lts/krypton alias'
+nvm_make_alias default 'lts/*' || die 'could not make the default alias'
+nvm_make_alias nested default || die 'could not make the nested alias'
+nvm_make_alias named lts/krypton || die 'could not make the named alias'
+
+assert_ok nvm_alias_leads_to_lts 'lts/*'
+assert_ok nvm_alias_leads_to_lts default
+assert_ok nvm_alias_leads_to_lts nested
+
+assert_not_ok nvm_alias_leads_to_lts
+assert_not_ok nvm_alias_leads_to_lts named
+assert_not_ok nvm_alias_leads_to_lts lts/krypton
+assert_not_ok nvm_alias_leads_to_lts v24.12.0
+assert_not_ok nvm_alias_leads_to_lts missing

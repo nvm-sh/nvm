@@ -1,0 +1,73 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+HOME="${TEST_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}/alias/lts" "${HOME}" || die 'could not create test directories'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_SYMLINK_CURRENT NVM_OFFLINE
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+row() {
+  printf '%s\t2024-01-01\tsrc\t-\t-\t-\t-\t-\t-\t%s\t-\n' "$1" "$2"
+}
+record_lts_status() {
+  { row v26.1.0 -; row v24.12.0 Krypton; row v22.12.0 Jod; row v22.11.0 Jod; row v22.10.0 -; row v20.19.0 Iron; } | nvm_record_lts_status
+}
+
+nvm_die_on_prefix() { return 0; }
+
+# $1 is the version a new shell should start with
+check() {
+  nvm deactivate >/dev/null 2>&1
+  nvm_auto use || die "nvm_auto use failed with a default of $(nvm_alias default)"
+  [ "$(nvm_ls_current)" = "$1" ] || die "expected $1 with a default of $(nvm_alias default); got $(nvm_ls_current)"
+}
+
+nvm deactivate >/dev/null 2>&1
+NONE="$(nvm_ls_current)" # `none`, or `system`
+
+record_lts_status || die 'could not record LTS status'
+nvm_echo 'lts/krypton' > "${NVM_DIR}/alias/lts/*" || die 'could not make the lts/* alias'
+nvm_echo 'v24.12.0' > "${NVM_DIR}/alias/lts/krypton" || die 'could not make the lts/krypton alias'
+make_fake_node v26.1.0 || die 'could not make fake node v26.1.0'
+
+nvm_make_alias default 'lts/*' || die 'could not make the default alias'
+check "${NONE}"
+
+make_fake_node v20.19.0 || die 'could not make fake node v20.19.0'
+make_fake_node v22.11.0 || die 'could not make fake node v22.11.0'
+check v22.11.0
+
+nvm_make_alias work 'lts/*' || die 'could not make the work alias'
+nvm_make_alias default work || die 'could not make the default alias'
+check v22.11.0
+
+# `$NVM_ONLY` still applies
+NVM_ONLY='non-lts'
+check "${NONE}"
+unset NVM_ONLY
+
+# a default that asks for one line, or one version, gets no other
+nvm_make_alias default lts/krypton || die 'could not make the default alias'
+check "${NONE}"
+nvm_make_alias default v24.12.0 || die 'could not make the default alias'
+check "${NONE}"
+
+# elsewhere, `lts/*` is still only the latest LTS version
+nvm_make_alias default 'lts/*' || die 'could not make the default alias'
+try nvm version 'lts/*'
+[ "${CAPTURED_STDOUT}" = 'N/A' ] || die "\`nvm version lts/*\` should print N/A; got >${CAPTURED_STDOUT}<"
+
+make_fake_node v24.12.0 || die 'could not make fake node v24.12.0'
+check v24.12.0

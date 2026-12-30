@@ -1,0 +1,63 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+HOME="${TEST_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}/alias/lts" "${HOME}" || die 'could not create test directories'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_SYMLINK_CURRENT NVM_OFFLINE
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+row() {
+  printf '%s\t2024-01-01\tsrc\t-\t-\t-\t-\t-\t-\t%s\t-\n' "$1" "$2"
+}
+record_lts_status() {
+  { row v26.1.0 -; row v24.12.0 Krypton; row v22.12.0 Jod; row v22.11.0 Jod; row v22.10.0 -; row v20.19.0 Iron; } | nvm_record_lts_status
+}
+
+# $1 is the version it should print, or nothing when it should fail
+check() {
+  try nvm_latest_installed_lts
+  [ "${CAPTURED_STDOUT}" = "$1" ] || die "expected >$1<; got >${CAPTURED_STDOUT}<"
+  if [ -n "$1" ]; then
+    [ "${CAPTURED_EXIT_CODE}" = 0 ] || die "expected exit 0; got ${CAPTURED_EXIT_CODE}"
+  else
+    [ "${CAPTURED_EXIT_CODE}" = 3 ] || die "expected exit 3; got ${CAPTURED_EXIT_CODE}"
+  fi
+}
+
+record_lts_status || die 'could not record LTS status'
+check ''
+
+make_fake_node v26.1.0 || die 'could not make fake node v26.1.0'
+make_fake_node v22.10.0 || die 'could not make fake node v22.10.0'
+check ''
+
+make_fake_node v20.19.0 || die 'could not make fake node v20.19.0'
+check v20.19.0
+make_fake_node v22.11.0 || die 'could not make fake node v22.11.0'
+check v22.11.0
+
+# a user alias named `node` does not change what is installed
+nvm_echo v20.19.0 > "${NVM_DIR}/alias/node" || die 'could not make an alias named node'
+check v22.11.0
+
+# an incomplete install is skipped
+mkdir -p "$(nvm_version_path v24.12.0)" || die 'could not make an incomplete install'
+check v22.11.0
+
+# without a record of which versions are LTS, nothing is guessed or downloaded
+command rm -f "$(nvm_lts_status_path)"
+nvm_download() { nvm_echo "$@" >> "${TEST_DIR}/downloads"; return 1; }
+check ''
+[ ! -e "${TEST_DIR}/downloads" ] || die "nothing should be downloaded; got >$(cat "${TEST_DIR}/downloads")<"
