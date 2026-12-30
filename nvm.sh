@@ -7293,15 +7293,15 @@ nvm() {
           nvm_echo "Running node ${NVM_VERSION}${NVM_EXEC_NPM_VERSION}"
         fi
       fi
-      # An alias can have the same name as the version we just selected.
-      if [ "${NVM_VERSION}" != 'system' ]; then
-        set -- --resolved "${NVM_VERSION}" "$@"
-      fi
-      # Keep the LTS selector in NODE_VERSION for the command.
+      # Pass the selected version separately. Older launchers expect the command
+      # as their first argument, and LTS commands see the selector in NODE_VERSION.
+      local NVM_EXEC_NODE_VERSION
+      NVM_EXEC_NODE_VERSION="${NVM_VERSION}"
       if [ "${NVM_VERSION_SOURCE}" = 'lts' ]; then
-        NVM_VERSION="${NVM_provided_version}"
+        NVM_EXEC_NODE_VERSION="${NVM_provided_version}"
       fi
-      NODE_VERSION="${NVM_VERSION}" "${NVM_DIR}/nvm-exec" "$@"
+      NVM_ONLY_SELECTED='alpha,lts,non-lts,iojs' NVM_EXEC_RESOLVED_VERSION="${NVM_VERSION}" \
+        NODE_VERSION="${NVM_EXEC_NODE_VERSION}" "${NVM_DIR}/nvm-exec" "$@"
     ;;
     "ls" | "list")
       local NVM_PATTERN

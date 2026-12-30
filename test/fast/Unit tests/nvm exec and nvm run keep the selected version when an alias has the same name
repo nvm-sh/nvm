@@ -10,7 +10,7 @@ HOME="${TEST_DIR}/home"
 export NVM_DIR HOME
 mkdir -p "${NVM_DIR}/alias" "${HOME}" "${TEST_DIR}/project" || die 'could not create test directories'
 cp ../../../nvm.sh ../../../nvm-exec "${NVM_DIR}/" || die 'could not copy nvm'
-unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG NODE_VERSION
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG NODE_VERSION NVM_EXEC_RESOLVED_VERSION
 
 : nvm.sh
 set -- --no-use
@@ -42,6 +42,7 @@ v20.0.0'
 expect_output "${EXPECTED_20}" nvm exec 20 node
 expect_output "${EXPECTED_20}" nvm run 20
 expect_output v20.0.0 nvm exec --silent current node
+expect_output 'unset' nvm exec --silent 20 sh -c 'echo "${NVM_EXEC_RESOLVED_VERSION-unset}"'
 expect_output v20.0.0 nvm run --silent current
 expect_output v20.0.0 nvm run --silent app.js
 expect_output v22.0.0 nvm exec --silent v20.0.0 node
@@ -64,3 +65,11 @@ expect_output 'lts/iron v20.0.0' nvm exec --silent --lts=iron sh -c 'echo "$NODE
 echo 20 > .nvmrc || die 'could not write .nvmrc'
 expect_output v20.0.0 nvm run --silent
 expect_output v20.0.0 nvm exec --silent sh -c 'node -v'
+
+# The launcher can be from an older installation. Its first argument is the command.
+cat > "${NVM_DIR}/nvm-exec" <<'EOF' || die 'could not replace the launcher'
+#!/bin/sh
+printf '%s %s %s\n' "${NODE_VERSION}" "$1" "$2"
+EOF
+expect_output 'v20.0.0 node --version' nvm run --silent 20 --version
+expect_output 'v20.0.0 node -v' nvm exec --silent 20 node -v
