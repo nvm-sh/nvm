@@ -1,0 +1,66 @@
+#!/bin/sh
+
+die() { echo "$@"; exit 1; }
+TEST_DIR="$(mktemp -d)" || die 'could not make a temporary directory'
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+NVM_DIR="${TEST_DIR}/nvm"
+HOME="${TEST_DIR}/home"
+export NVM_DIR HOME
+mkdir -p "${NVM_DIR}/alias" "${HOME}" "${TEST_DIR}/project" || die 'could not create test directories'
+cp ../../../nvm.sh ../../../nvm-exec "${NVM_DIR}/" || die 'could not copy nvm'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG NODE_VERSION
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+for VERSION in v20.0.0 v22.0.0; do
+  make_fake_node "${VERSION}" || die "could not install ${VERSION}"
+  make_echo "$(nvm_version_path "${VERSION}")/bin/node" "${VERSION}" || die 'could not mock node'
+done
+make_echo "$(nvm_version_path v20.0.0)/bin/npm" 10.0.0 || die 'could not mock npm 10'
+make_echo "$(nvm_version_path v22.0.0)/bin/npm" 11.0.0 || die 'could not mock npm 11'
+cd "${TEST_DIR}/project" || die 'could not enter the project'
+nvm use --silent 20 || die 'could not activate v20.0.0'
+nvm_make_alias v20.0.0 v22.0.0 || die 'could not make the alias'
+
+# The partial selector 20 picks v20.0.0. Only a request for v20.0.0 itself should follow the alias.
+expect_output() {
+  EXPECTED="$1"
+  shift
+  try "$@"
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || die "$* failed with exit code ${CAPTURED_EXIT_CODE}"
+  [ "${CAPTURED_STDOUT}" = "${EXPECTED}" ] || die "$*: expected >${EXPECTED}<, got >${CAPTURED_STDOUT}<"
+}
+
+EXPECTED_20='Running node v20.0.0 (npm v10.0.0)
+v20.0.0'
+expect_output "${EXPECTED_20}" nvm exec 20 node
+expect_output "${EXPECTED_20}" nvm run 20
+expect_output v20.0.0 nvm exec --silent current node
+expect_output v20.0.0 nvm run --silent current
+expect_output v20.0.0 nvm run --silent app.js
+expect_output v22.0.0 nvm exec --silent v20.0.0 node
+expect_output v22.0.0 nvm run --silent v20.0.0
+expect_output v22.0.0 env NODE_VERSION=v20.0.0 "${NVM_DIR}/nvm-exec" node
+
+# An implicit fallback in `run` still has to satisfy --only, even with the alias in place.
+try_err nvm run --silent --only=alpha app.js
+[ "${CAPTURED_EXIT_CODE}" = 1 ] || die "an excluded version ran, exit code ${CAPTURED_EXIT_CODE}"
+case "${CAPTURED_STDERR}" in
+  *'version "v20.0.0" is installed, but excluded'*) ;;
+  *) die "wrong excluded version: ${CAPTURED_STDERR}" ;;
+esac
+[ "$(nvm current)" = v20.0.0 ] || die 'the active node version changed'
+
+mkdir -p "$(nvm_alias_path)/lts" || die 'could not create the LTS alias directory'
+nvm_make_alias lts/iron 20 || die 'could not create the LTS alias'
+expect_output 'lts/iron v20.0.0' nvm exec --silent --lts=iron sh -c 'echo "$NODE_VERSION $(node -v)"'
+
+echo 20 > .nvmrc || die 'could not write .nvmrc'
+expect_output v20.0.0 nvm run --silent
+expect_output v20.0.0 nvm exec --silent sh -c 'node -v'
