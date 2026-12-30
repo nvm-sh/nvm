@@ -1,0 +1,36 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+export NVM_DIR NVM_CACHE_DIR
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG
+mkdir -p "${NVM_DIR}/alias" || die 'could not create NVM_DIR'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+make_fake_node v20.0.0 || die 'could not make fake node v20.0.0'
+make_fake_node v22.0.0 || die 'could not make fake node v22.0.0'
+nvm_make_alias work v20.0.0 || die 'could not create alias work'
+nvm_make_alias 'my alias' v20.0.0 || die 'could not create alias `my alias`'
+nvm_make_alias other v22.0.0 || die 'could not create alias other'
+
+set -o noglob
+nvm uninstall v20.0.0 >"${TEST_DIR}/output" 2>&1 || die "uninstall failed: $(cat "${TEST_DIR}/output")"
+[ -n "$(set -o | command grep 'noglob.*on')" ] || die '`nvm uninstall` changed noglob'
+
+[ ! -e "$(nvm_version_path v20.0.0)" ] || die 'v20.0.0 should be uninstalled'
+for NAME in work 'my alias'; do
+  [ ! -e "${NVM_DIR}/alias/${NAME}" ] || die "alias \`${NAME}\` should be removed"
+  command grep -F -q "Deleted alias ${NAME} " "${TEST_DIR}/output" || die "uninstall should report removing alias \`${NAME}\`"
+done
+[ "$(cat "${NVM_DIR}/alias/other")" = v22.0.0 ] || die 'alias `other` should be kept'

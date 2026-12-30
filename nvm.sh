@@ -3605,27 +3605,30 @@ nvm_get_remote_aliases() {
   local NVM_ALIAS_TARGET
 
   nvm_is_zsh && setopt local_options nonomatch
-  # the same glob as `nvm_list_aliases`, so this never shows an alias that `nvm alias` omits
-  for NVM_ALIAS_PATH in "${NVM_ALIAS_DIR}/"*; do
-    if [ ! -f "${NVM_ALIAS_PATH}" ]; then
-      continue
-    fi
+  (
+    set +o noglob
+    # the same glob as `nvm_list_aliases`, so this never shows an alias that `nvm alias` omits
+    for NVM_ALIAS_PATH in "${NVM_ALIAS_DIR}/"*; do
+      if [ ! -f "${NVM_ALIAS_PATH}" ]; then
+        continue
+      fi
 
-    NVM_ALIAS_NAME="${NVM_ALIAS_PATH##*/}"
-    case "${NVM_ALIAS_NAME}" in
-      "${NVM_NODE_PREFIX}" | "${NVM_IOJS_PREFIX}" | stable | unstable) continue ;;
-      # control characters would corrupt the terminal, or the tab-separated output
-      *[[:cntrl:]]*) continue ;;
-    esac
+      NVM_ALIAS_NAME="${NVM_ALIAS_PATH##*/}"
+      case "${NVM_ALIAS_NAME}" in
+        "${NVM_NODE_PREFIX}" | "${NVM_IOJS_PREFIX}" | stable | unstable) continue ;;
+        # control characters would corrupt the terminal, or the tab-separated output
+        *[[:cntrl:]]*) continue ;;
+      esac
 
-    NVM_ALIAS_TARGET="$(nvm_resolve_alias "${NVM_ALIAS_NAME}" 2>/dev/null)" || continue
-    case "${NVM_ALIAS_TARGET}" in
-      # flags, like `--lts`, select among installed versions, not remote ones
-      '' | --* | *[[:cntrl:]]*) continue ;;
-    esac
+      NVM_ALIAS_TARGET="$(nvm_resolve_alias "${NVM_ALIAS_NAME}" 2>/dev/null)" || continue
+      case "${NVM_ALIAS_TARGET}" in
+        # flags, like `--lts`, select among installed versions, not remote ones
+        '' | --* | *[[:cntrl:]]*) continue ;;
+      esac
 
-    command printf '%s\t%s\n' "${NVM_ALIAS_TARGET}" "${NVM_ALIAS_NAME}"
-  done
+      command printf '%s\t%s\n' "${NVM_ALIAS_TARGET}" "${NVM_ALIAS_NAME}"
+    done
+  )
 }
 
 # fails, naming where it came from ($2), unless the minimum version ($1) is like `18`, `v18.1`, or `18.1.0`
@@ -6949,22 +6952,28 @@ nvm() {
       nvm_is_zsh && setopt local_options nonomatch
       local NVM_ALIAS_FILE
       local NVM_ALIAS_TARGET
-      for NVM_ALIAS_FILE in "$(nvm_alias_path)"/*; do
-        if [ ! -f "${NVM_ALIAS_FILE}" ]; then
-          continue
-        fi
-        NVM_ALIAS_TARGET="$(nvm_print_alias_file "${NVM_ALIAS_FILE}" | command head -n 1)"
-        # flags, like `--lts`, precede the target
-        while :; do
-          case "${NVM_ALIAS_TARGET}" in
-            --*' '*) NVM_ALIAS_TARGET="${NVM_ALIAS_TARGET#* }" ;;
-            *) break ;;
-          esac
+      local NVM_UNALIAS_FAILED
+      NVM_UNALIAS_FAILED=0
+      (
+        set +o noglob
+        for NVM_ALIAS_FILE in "$(nvm_alias_path)"/*; do
+          if [ ! -f "${NVM_ALIAS_FILE}" ]; then
+            continue
+          fi
+          NVM_ALIAS_TARGET="$(nvm_print_alias_file "${NVM_ALIAS_FILE}" | command head -n 1)"
+          # flags, like `--lts`, precede the target
+          while :; do
+            case "${NVM_ALIAS_TARGET}" in
+              --*' '*) NVM_ALIAS_TARGET="${NVM_ALIAS_TARGET#* }" ;;
+              *) break ;;
+            esac
+          done
+          if [ "_${NVM_ALIAS_TARGET}" = "_${NVM_VERSION}" ]; then
+            nvm unalias "$(command basename "${NVM_ALIAS_FILE}")" || NVM_UNALIAS_FAILED=1
+          fi
         done
-        if [ "_${NVM_ALIAS_TARGET}" = "_${NVM_VERSION}" ]; then
-          nvm unalias "$(command basename "${NVM_ALIAS_FILE}")" || NVM_UNINSTALL_FAILED=1
-        fi
-      done
+        [ "${NVM_UNALIAS_FAILED}" -eq 0 ]
+      ) || NVM_UNINSTALL_FAILED=1
       return "${NVM_UNINSTALL_FAILED}"
     ;;
     "prune")
