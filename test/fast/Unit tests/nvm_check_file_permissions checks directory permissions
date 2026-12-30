@@ -1,0 +1,103 @@
+#!/bin/sh
+
+if [ "$(command id -u)" = '0' ]; then
+  echo 'running as root, which may uninstall any version; skipping'
+  exit 0
+fi
+
+TMP_DIR=''
+cleanup () {
+  if [ -n "${TMP_DIR}" ] && [ -d "${TMP_DIR}" ]; then
+    find "${TMP_DIR}" -type d -exec chmod u+rwx {} + 2>/dev/null || :
+  fi
+  case "${TMP_DIR}" in
+    /*) rm -rf "${TMP_DIR}" ;;
+  esac
+}
+
+die () { echo "$@" ; exit 1; }
+
+TMP_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
+export NVM_CACHE_DIR="${TMP_DIR}/cache"
+trap '
+  STATUS=$?
+  cleanup || [ "${STATUS}" -ne 0 ] || STATUS=1
+  exit "${STATUS}"
+' 0
+
+unset NVM_DEBUG
+NVM_DIR="${TMP_DIR}/nvm"
+export NVM_DIR
+mkdir -p "${NVM_DIR}/alias" "${TMP_DIR}/bin" || die 'could not create test dirs'
+
+cat > "${TMP_DIR}/bin/id" <<'EOF' || die 'could not create mock id'
+#!/bin/sh
+if [ "${1-}" = '-u' ]; then
+  echo 0
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "${TMP_DIR}/bin/id" || die 'could not make mock id executable'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+# 1. Self-owned non-writable directory still passes nvm_check_file_permissions (#1270)
+mkdir -p "${TMP_DIR}/self_owned/sub" || die 'could not create self_owned dir'
+touch "${TMP_DIR}/self_owned/sub/file" || die 'could not create self_owned file'
+chmod a-w "${TMP_DIR}/self_owned/sub" || die 'could not chmod self_owned/sub'
+nvm_check_file_permissions "${TMP_DIR}/self_owned" || die 'expected self-owned read-only directory to pass'
+
+# 2. Non-writable, non-self-owned subdirectory containing writable children fails
+mkdir -p "${TMP_DIR}/subdir_case/pkg/node_modules/commander" || die 'could not create subdir_case'
+touch "${TMP_DIR}/subdir_case/pkg/node_modules/commander/index.js" || die 'could not create child file'
+chmod a-w "${TMP_DIR}/subdir_case/pkg/node_modules" || die 'could not chmod node_modules'
+OUTPUT="$(set +x; PATH="${TMP_DIR}/bin:${PATH}" nvm_check_file_permissions "${TMP_DIR}/subdir_case" 2>&1)" && die 'expected non-writable, non-self-owned subdirectory to fail'
+case "${OUTPUT}" in
+  *"file is not writable or self-owned: $(nvm_sanitize_path "${TMP_DIR}/subdir_case/pkg/node_modules")"*) ;;
+  *) die "unexpected diagnostic for non-writable subdirectory: ${OUTPUT}" ;;
+esac
+
+# 3. Root directory itself being non-writable and non-self-owned fails
+mkdir -p "${TMP_DIR}/root_case/child" || die 'could not create root_case'
+touch "${TMP_DIR}/root_case/child/file" || die 'could not create root_case child file'
+chmod a-w "${TMP_DIR}/root_case" || die 'could not chmod root_case'
+OUTPUT="$(set +x; PATH="${TMP_DIR}/bin:${PATH}" nvm_check_file_permissions "${TMP_DIR}/root_case" 2>&1)" && die 'expected non-writable, non-self-owned root directory to fail'
+case "${OUTPUT}" in
+  *"file is not writable or self-owned: $(nvm_sanitize_path "${TMP_DIR}/root_case")"*) ;;
+  *) die "unexpected diagnostic for non-writable root directory: ${OUTPUT}" ;;
+esac
+
+# 4. Hidden non-writable, non-self-owned subdirectory fails
+mkdir -p "${TMP_DIR}/hidden_case/.cache/sub" || die 'could not create hidden_case'
+chmod a-w "${TMP_DIR}/hidden_case/.cache" || die 'could not chmod .cache'
+OUTPUT="$(set +x; PATH="${TMP_DIR}/bin:${PATH}" nvm_check_file_permissions "${TMP_DIR}/hidden_case" 2>&1)" && die 'expected hidden non-writable, non-self-owned subdirectory to fail'
+case "${OUTPUT}" in
+  *"file is not writable or self-owned: $(nvm_sanitize_path "${TMP_DIR}/hidden_case/.cache")"*) ;;
+  *) die "unexpected diagnostic for hidden non-writable subdirectory: ${OUTPUT}" ;;
+esac
+
+# 5. Symlink to a non-writable, non-self-owned directory is not traversed and passes
+mkdir -p "${TMP_DIR}/symlink_case" || die 'could not create symlink_case'
+ln -s "${TMP_DIR}/root_case" "${TMP_DIR}/symlink_case/link" || die 'could not create symlink'
+PATH="${TMP_DIR}/bin:${PATH}" nvm_check_file_permissions "${TMP_DIR}/symlink_case" || die 'expected symlink to non-writable directory to pass'
+
+# 6. End-to-end nvm uninstall aborts before deleting anything when a subdirectory is non-writable and non-self-owned (#1641)
+make_fake_node v20.1.1 || die 'could not make fake node'
+nvm_make_alias one v20.1.1 || die 'could not create alias'
+VERSION_PATH="$(nvm_version_path v20.1.1)" || die 'could not resolve version path'
+mkdir -p "${VERSION_PATH}/lib/node_modules/pkg/node_modules/commander" || die 'could not create fake node_modules'
+: > "${VERSION_PATH}/lib/node_modules/pkg/node_modules/commander/index.js" || die 'could not create fake package file'
+chmod a-w "${VERSION_PATH}/lib/node_modules/pkg/node_modules" || die 'could not chmod fake node_modules'
+
+OUTPUT="$(set +x; PATH="${TMP_DIR}/bin:${PATH}" nvm uninstall v20.1.1 2>"${TMP_DIR}/stderr")" && STATUS=0 || STATUS=$?
+[ "${STATUS}" -eq 1 ] || die "expected nvm uninstall to fail with status 1; got ${STATUS}"
+[ -z "${OUTPUT}" ] || die "unexpected stdout from failed uninstall: ${OUTPUT}"
+command grep -F -q 'Cannot uninstall, incorrect permissions on installation folder.' "${TMP_DIR}/stderr" || die "missing permission error message: $(cat "${TMP_DIR}/stderr")"
+nvm_is_version_installed v20.1.1 || die 'node binary was removed despite permission failure'
+[ -f "${VERSION_PATH}/lib/node_modules/pkg/node_modules/commander/index.js" ] || die 'package file should remain intact'
+[ "$(nvm_alias one)" = 'v20.1.1' ] || die 'alias should remain intact after permission failure'

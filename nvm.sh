@@ -5486,6 +5486,11 @@ nvm_write_nvmrc() {
 # Check version dir permissions
 nvm_check_file_permissions() {
   nvm_is_zsh && setopt local_options nonomatch
+  if [ -d "$1" ] && [ ! -L "$1" ] && [ ! -w "$1" ] && [ -z "$(command find "$1" -prune -user "$(command id -u)")" ]; then
+    # ^ file ownership check from https://www.shellcheck.net/wiki/SC3067
+    nvm_err "file is not writable or self-owned: $(nvm_sanitize_path "$1")"
+    return 1
+  fi
   local FILE
   for FILE in "$1"/* "$1"/.[!.]* "$1"/..?* ; do
     if [ -d "$FILE" ]; then
