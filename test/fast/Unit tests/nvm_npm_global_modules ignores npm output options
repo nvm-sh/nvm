@@ -1,0 +1,78 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+unset npm_config_color npm_config_json npm_config_link npm_config_long npm_config_parseable
+unset NPM_CONFIG_COLOR NPM_CONFIG_JSON NPM_CONFIG_LINK NPM_CONFIG_LONG NPM_CONFIG_PARSEABLE
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm() { return 0; }
+
+# npm reads options from the environment in any case, and prefers them to the ones in an npmrc
+option_enabled() {
+  case "$1" in
+    color) set -- "$1" "${NPM_CONFIG_COLOR-${npm_config_color-}}" ;;
+    json) set -- "$1" "${NPM_CONFIG_JSON-${npm_config_json-}}" ;;
+    link) set -- "$1" "${NPM_CONFIG_LINK-${npm_config_link-}}" ;;
+    long) set -- "$1" "${NPM_CONFIG_LONG-${npm_config_long-}}" ;;
+    parseable) set -- "$1" "${NPM_CONFIG_PARSEABLE-${npm_config_parseable-}}" ;;
+  esac
+  if [ -n "$2" ]; then
+    [ "$2" != 'false' ]
+  else
+    [ "${NPMRC_OPTION}" = "$1" ]
+  fi
+}
+
+# what npm 11 prints with each option
+npm() {
+  [ "$*" = 'list -g --depth=0' ] || return 1
+  if option_enabled json; then
+    printf '%s\n' '{' '  "name": "lib",' '  "dependencies": {' '    "foo": {' '      "version": "1.0.0",' '      "overridden": false' '    }' '  }' '}'
+  elif option_enabled parseable; then
+    printf '%s\n' '/global/lib' '/global/lib/node_modules/foo' '/global/lib/node_modules/linked'
+  elif option_enabled link; then
+    printf '%s\n' '/global/lib' '`-- linked@3.0.0 -> /src/linked' ''
+  elif option_enabled long; then
+    printf '%s\n' '/global/lib' '| ' '+-- foo@1.0.0' '|   see bar@2.0.0 for more' '`-- linked@3.0.0 -> /src/linked' '    ' ''
+  elif option_enabled color; then
+    printf '\033[0m%s\033[0m\n' '/global/lib' '+-- foo@1.0.0' '`-- linked@3.0.0 -> /src/linked' ''
+  else
+    printf '%s\n' '/global/lib' '+-- foo@1.0.0' '`-- linked@3.0.0 -> /src/linked' ''
+  fi
+}
+
+check() {
+  try nvm_npm_global_modules system
+  [ "${CAPTURED_EXIT_CODE}" = 0 ] || die "$1: expected exit code 0, got ${CAPTURED_EXIT_CODE}"
+  [ "${CAPTURED_STDOUT}" = 'foo@1.0.0 //// /src/linked' ] || die "$1: expected both packages, got >${CAPTURED_STDOUT}<"
+}
+
+for NPMRC_OPTION in none color json link long parseable; do
+  check "${NPMRC_OPTION} in an npmrc"
+done
+
+NPMRC_OPTION='none'
+for ENV_OPTION in COLOR JSON LINK LONG PARSEABLE; do
+  export "NPM_CONFIG_${ENV_OPTION}=true"
+  check "NPM_CONFIG_${ENV_OPTION}"
+  unset "NPM_CONFIG_${ENV_OPTION}"
+done
+
+NPM_CONFIG_COLOR='always'
+export NPM_CONFIG_COLOR
+nvm_npm_global_modules system >/dev/null || die 'listing packages failed'
+[ -z "${npm_config_color-}${npm_config_json-}${npm_config_link-}${npm_config_long-}${npm_config_parseable-}" ] || die 'the npm options leaked'
+[ "${NPM_CONFIG_COLOR-}" = 'always' ] || die 'NPM_CONFIG_COLOR was changed'

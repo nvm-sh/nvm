@@ -5046,6 +5046,14 @@ nvm_npm_global_modules() {
       npm_config_prefix="$(nvm_version_path "${VERSION}")"
       export npm_config_prefix
     fi
+    # npm's options can make npm list print colors, more lines, another format, or only the links
+    unset NPM_CONFIG_COLOR NPM_CONFIG_JSON NPM_CONFIG_LINK NPM_CONFIG_LONG NPM_CONFIG_PARSEABLE
+    npm_config_color=false
+    npm_config_json=false
+    npm_config_link=false
+    npm_config_long=false
+    npm_config_parseable=false
+    export npm_config_color npm_config_json npm_config_link npm_config_long npm_config_parseable
     # npm list can emit a usable tree before reporting dependency problems.
     # A successful command with no output gets a blank header. Print the
     # header with a leading `1`, even if no packages remain.
