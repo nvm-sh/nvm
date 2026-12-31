@@ -6969,6 +6969,10 @@ nvm() {
               *) break ;;
             esac
           done
+          # `20.1.1` is `v20.1.1`, unless there is an alias with either name
+          if [ ! -f "$(nvm_alias_path)/${NVM_ALIAS_TARGET}" ] && [ ! -f "$(nvm_alias_path)/v${NVM_ALIAS_TARGET}" ]; then
+            NVM_ALIAS_TARGET="$(nvm_ensure_version_prefix "${NVM_ALIAS_TARGET}")"
+          fi
           if [ "_${NVM_ALIAS_TARGET}" = "_${NVM_VERSION}" ]; then
             nvm unalias "$(command basename "${NVM_ALIAS_FILE}")" || NVM_UNALIAS_FAILED=1
           fi
