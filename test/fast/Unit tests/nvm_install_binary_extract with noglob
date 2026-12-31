@@ -1,0 +1,63 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+export NVM_DIR NVM_CACHE_DIR
+mkdir -p "${NVM_DIR}/alias" || die 'could not create NVM_DIR'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+EXTRACT_DIR="${TEST_DIR}/extract path"
+SLUG='node-v20.0.0-linux-x64'
+mkdir -p "${TEST_DIR}/${SLUG}/bin" "${TEST_DIR}/${SLUG}/lib" "${TEST_DIR}/bin" || die 'could not create fixtures'
+echo 'fake node' > "${TEST_DIR}/${SLUG}/bin/node" || die 'could not create a fake node'
+echo 'fake lib' > "${TEST_DIR}/${SLUG}/lib/file" || die 'could not create a fake lib'
+(cd "${TEST_DIR}" && tar -czf "${SLUG}.tar.gz" "${SLUG}") || die 'could not create the tarball'
+
+# fail to rename the whole directory, as when it is on another filesystem
+REAL_MV="$(command -v mv)" || die '`mv` not found'
+cat > "${TEST_DIR}/bin/mv" <<MOCK || die 'could not write the `mv` mock'
+#!/bin/sh
+if [ "\$1" = "${EXTRACT_DIR}" ]; then
+  touch "${TEST_DIR}/rename-failed"
+  exit 1
+fi
+exec "${REAL_MV}" "\$@"
+MOCK
+cat > "${TEST_DIR}/bin/unzip" <<MOCK || die 'could not write the `unzip` mock'
+#!/bin/sh
+mkdir -p "${EXTRACT_DIR}/node-win-x64" &&
+echo 'fake node.exe' > "${EXTRACT_DIR}/node-win-x64/node.exe" &&
+touch "${EXTRACT_DIR}/node-win-x64/npm"
+MOCK
+chmod +x "${TEST_DIR}/bin/mv" "${TEST_DIR}/bin/unzip" || die 'could not make the mocks executable'
+PATH="${TEST_DIR}/bin:${PATH}"
+hash -r 2>/dev/null
+
+nvm_supports_xz() { return 1; }
+
+set -o noglob
+
+nvm_install_binary_extract linux v20.0.0 20.0.0 "${TEST_DIR}/${SLUG}.tar.gz" "${EXTRACT_DIR}" || die 'the per-entry move failed'
+[ -e "${TEST_DIR}/rename-failed" ] || die 'expected the rename to be tried first'
+VERSION_PATH="${NVM_DIR}/versions/node/v20.0.0"
+[ "$(cat "${VERSION_PATH}/bin/node")" = 'fake node' ] || die 'bin/node was not installed'
+[ "$(cat "${VERSION_PATH}/lib/file")" = 'fake lib' ] || die 'lib/file was not installed'
+[ ! -e "${EXTRACT_DIR}" ] || die 'the extraction directory was not removed'
+
+nvm_install_binary_extract win v20.1.0 20.1.0 "${TEST_DIR}/${SLUG}.zip" "${EXTRACT_DIR}" || die 'the Windows move failed'
+VERSION_PATH="${NVM_DIR}/versions/node/v20.1.0/bin"
+[ "$(cat "${VERSION_PATH}/node.exe")" = 'fake node.exe' ] || die 'node.exe was not installed'
+[ -x "${VERSION_PATH}/npm" ] || die 'npm was not installed'
+
+[ -n "$(set -o | command grep 'noglob.*on')" ] || die 'nvm_install_binary_extract changed noglob'

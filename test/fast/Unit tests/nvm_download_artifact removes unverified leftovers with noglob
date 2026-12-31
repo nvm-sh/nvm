@@ -1,0 +1,54 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+export NVM_DIR NVM_CACHE_DIR
+unset NVM_OFFLINE
+mkdir -p "${NVM_DIR}/alias" || die 'could not create NVM_DIR'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+TEST_SLUG='node-v20.0.0-linux-x64'
+TEST_SLUG_DIR="${NVM_CACHE_DIR}/bin/${TEST_SLUG}"
+TEST_TARBALL="${TEST_SLUG_DIR}/${TEST_SLUG}.tar.gz"
+
+nvm_get_mirror() { nvm_echo 'http://example.com'; }
+nvm_binary_available() { return 0; }
+nvm_get_download_slug() { nvm_echo "${TEST_SLUG}"; }
+nvm_get_artifact_compression() { nvm_echo 'tar.gz'; }
+nvm_get_checksum_binary() { nvm_echo 'sha256sum'; }
+nvm_get_checksum() { nvm_echo 'fake_checksum'; }
+nvm_compare_checksum() { return 0; }
+nvm_download() {
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = '-o' ]; then
+      nvm_echo 'downloaded' > "$2"
+      return 0
+    fi
+    shift
+  done
+  return 1
+}
+
+# as left behind by an interrupted download
+mkdir -p "${TEST_TARBALL}.unverified.abc123" || die 'could not create a leftover directory'
+touch "${TEST_TARBALL}.unverified.abc123/${TEST_SLUG}.tar.gz" "${TEST_SLUG_DIR}/unrelated" || die 'could not create files'
+
+set -o noglob
+
+nvm_download_artifact node binary std v20.0.0 >/dev/null 2>&1 || die 'nvm_download_artifact failed'
+[ "$(cat "${TEST_TARBALL}")" = 'downloaded' ] || die 'the archive was not cached'
+[ ! -e "${TEST_TARBALL}.unverified.abc123" ] || die 'the leftover directory was not removed'
+[ -e "${TEST_SLUG_DIR}/unrelated" ] || die 'an unrelated file was removed'
+
+[ -n "$(set -o | command grep 'noglob.*on')" ] || die 'nvm_download_artifact changed noglob'

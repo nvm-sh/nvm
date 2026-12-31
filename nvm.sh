@@ -4292,7 +4292,7 @@ nvm_install_binary_extract() {
     # has already downloaded and unzipped successfully into TMPDIR.
     command rm -rf "${VERSION_PATH}"
     command mkdir -p "${VERSION_PATH}" || return 1
-    command mv "${TMPDIR}/"*/* "${VERSION_PATH}/" || return 1
+    (set +o noglob; command mv "${TMPDIR}/"*/* "${VERSION_PATH}/") || return 1
     command chmod +x "${VERSION_PATH}"/node.exe || return 1
     command chmod +x "${VERSION_PATH}"/npm || return 1
     command chmod +x "${VERSION_PATH}"/npx 2>/dev/null
@@ -4319,7 +4319,7 @@ nvm_install_binary_extract() {
   # TMPDIR and the versions directory are on different filesystems).
   command rm -rf "${VERSION_PATH}"
   command mkdir -p "${VERSION_PATH}" || return 1
-  command mv "${TMPDIR}/"* "${VERSION_PATH}" || return 1
+  (set +o noglob; command mv "${TMPDIR}/"* "${VERSION_PATH}") || return 1
   command rm -rf "${TMPDIR}"
 
   return 0
@@ -4587,7 +4587,7 @@ nvm_download_artifact() {
   # Each download gets a path no other process knows: a downloader left running by another install
   # can open its output late (curl does on the first body byte), and would then rewrite the verified file.
   nvm_is_zsh && setopt local_options nonomatch
-  command rm -rf "${TARBALL}.unverified"*
+  (set +o noglob; command rm -rf "${TARBALL}.unverified"*)
   local UNVERIFIED_DIR
   UNVERIFIED_DIR="$(command mktemp -d "${TARBALL}.unverified.XXXXXX")" || {
     nvm_err "creating a temporary directory in $(nvm_sanitize_path "${tmpdir}") failed"
@@ -6905,7 +6905,8 @@ nvm() {
 
       local NVM_VERSION_PATH
       NVM_VERSION_PATH="$(nvm_version_path "${NVM_VERSION}")"
-      if ! nvm_check_file_permissions "${NVM_VERSION_PATH}"; then
+      # the check finds files with globs, so with `noglob` it would always pass
+      if ! (set +o noglob; nvm_check_file_permissions "${NVM_VERSION_PATH}"); then
         nvm_err 'Cannot uninstall, incorrect permissions on installation folder.'
         nvm_err 'This is usually caused by running `npm install -g` as root. Run the following commands as root to fix the permissions and then try again.'
         nvm_err

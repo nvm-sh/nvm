@@ -1,0 +1,69 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+export NVM_DIR NVM_CACHE_DIR
+mkdir -p "${NVM_DIR}/alias" || die 'could not create NVM_DIR'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+make_fake_node v20.1.1 || die 'could not make fake node v20.1.1'
+VERSION_PATH="$(nvm_version_path v20.1.1)"
+mkdir -p "${VERSION_PATH}/lib/deep" || die 'could not create a nested directory'
+LOCKED_FILE="${VERSION_PATH}/lib/deep/locked"
+touch "${LOCKED_FILE}" || die 'could not create a file'
+chmod a-w "${LOCKED_FILE}" || die 'could not make the file read-only'
+
+# a read-only file only fails the check when someone else owns it
+mkdir "${TEST_DIR}/bin" || die 'could not create the mock directory'
+REAL_ID="$(command -v id)" || die '`id` not found'
+cat > "${TEST_DIR}/bin/id" <<MOCK || die 'could not write the `id` mock'
+#!/bin/sh
+[ "\$*" = '-u' ] || exec "${REAL_ID}" "\$@"
+echo "\$(($("${REAL_ID}" -u) + 1))"
+MOCK
+chmod +x "${TEST_DIR}/bin/id" || die 'could not make the `id` mock executable'
+ORIG_PATH="${PATH}"
+PATH="${TEST_DIR}/bin:${PATH}"
+hash -r 2>/dev/null
+
+set -o noglob
+
+# root can write to a read-only file, so the check never fails for root
+if [ ! -w "${LOCKED_FILE}" ]; then
+  try_err nvm uninstall v20.1.1
+  [ "${CAPTURED_EXIT_CODE}" = 1 ] || die "expected exit code 1; got ${CAPTURED_EXIT_CODE}: ${CAPTURED_STDERR}"
+  case "${CAPTURED_STDERR}" in
+    *'file is not writable or self-owned: '*'/lib/deep/locked'*'Cannot uninstall, incorrect permissions on installation folder.'*) ;;
+    *) die "expected a permissions error; got >${CAPTURED_STDERR}<" ;;
+  esac
+  [ -e "${LOCKED_FILE}" ] || die 'a failed permission check still removed files'
+fi
+
+PATH="${ORIG_PATH}"
+hash -r 2>/dev/null
+
+# the nested directory is visited, and with the files self-owned, the uninstall succeeds
+NVM_DEBUG=1
+try_err nvm uninstall v20.1.1
+unset NVM_DEBUG
+[ "${CAPTURED_EXIT_CODE}" = 0 ] || die "expected exit code 0; got ${CAPTURED_EXIT_CODE}: ${CAPTURED_STDERR}"
+case "${CAPTURED_STDERR}" in
+  *"${VERSION_PATH}/lib/deep"*) ;;
+  *) die "expected the check to visit >${VERSION_PATH}/lib/deep<; got >${CAPTURED_STDERR}<" ;;
+esac
+[ ! -e "${VERSION_PATH}" ] || die 'v20.1.1 was not removed'
+
+make_fake_node v20.1.1 || die 'could not make fake node v20.1.1 again'
+nvm uninstall v20.1.1 >/dev/null 2>&1 || die 'the second uninstall failed'
+[ -n "$(set -o | command grep 'noglob.*on')" ] || die '`nvm uninstall` changed noglob'
