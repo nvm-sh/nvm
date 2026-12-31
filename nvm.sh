@@ -2501,6 +2501,20 @@ nvm_resolve_local_alias() {
   nvm_version "${NVM_VERSION}"
 }
 
+# args: an alias that `nvm_resolve_alias` can resolve, so following it ends
+# Whether it is `lts/*`, or points to it, directly or through other aliases.
+nvm_alias_leads_to_lts() {
+  local NVM_ALIAS
+  NVM_ALIAS="${1-}"
+  while [ -n "${NVM_ALIAS}" ]; do
+    if [ "${NVM_ALIAS}" = 'lts/*' ]; then
+      return 0
+    fi
+    NVM_ALIAS="$(nvm_alias "${NVM_ALIAS}" 2>/dev/null)" || return 1
+  done
+  return 1
+}
+
 nvm_iojs_prefix() {
   nvm_echo 'iojs'
 }
@@ -3248,6 +3262,27 @@ nvm_filter_lts_versions() {
     }
     ($1 in status) && status[$1] != "-" && (lts == "*" || (lts != "" && index(status[$1], lts))) { print }
   '
+}
+
+# Prints the newest installed version that is recorded as LTS.
+nvm_latest_installed_lts() {
+  [ -f "$(nvm_lts_status_path)" ] || return 3
+  local NVM_LTS_VERSIONS
+  NVM_LTS_VERSIONS="$(nvm_ls "$(nvm_node_prefix)" | nvm_filter_lts_versions '*')"
+  local NVM_LTS_VERSION
+  # `nvm_ls` also lists incomplete installs
+  while [ -n "${NVM_LTS_VERSIONS}" ]; do
+    NVM_LTS_VERSION="${NVM_LTS_VERSIONS##*
+}"
+    if nvm_is_version_installed "${NVM_LTS_VERSION}"; then
+      nvm_echo "${NVM_LTS_VERSION}"
+      return 0
+    fi
+    NVM_LTS_VERSIONS="${NVM_LTS_VERSIONS%"${NVM_LTS_VERSION}"}"
+    NVM_LTS_VERSIONS="${NVM_LTS_VERSIONS%
+}"
+  done
+  return 3
 }
 
 # args: an LTS name
@@ -7944,7 +7979,7 @@ nvm() {
         nvm_is_iojs_version nvm_is_alias nvm_has_non_aliased \
         nvm_ls_remote nvm_ls_remote_iojs nvm_ls_remote_index_tab nvm_get_remote_aliases \
         nvm_ls nvm_remote_version nvm_remote_versions nvm_sort_versions \
-        nvm_lts_status_path nvm_record_lts_status nvm_ensure_lts_status nvm_filter_lts_versions nvm_resolve_lts_name \
+        nvm_lts_status_path nvm_record_lts_status nvm_ensure_lts_status nvm_filter_lts_versions nvm_latest_installed_lts nvm_resolve_lts_name \
         nvm_is_alpha_version nvm_normalize_only nvm_resolve_only nvm_only_includes nvm_explain_excluded_version nvm_select_lts_from_nvmrc \
         nvm_needs_lts_status nvm_filter_installed_versions nvm_is_version_selected \
         nvm_install_binary nvm_install_source nvm_clang_version \
@@ -7976,7 +8011,7 @@ nvm() {
         nvm_is_natural_num nvm_is_installed_exact_version nvm_is_missing_exact_version nvm_is_version_installed nvm_validate_install \
         nvm_install_lock_name nvm_acquire_install_lock nvm_release_install_lock \
         nvm_list_aliases nvm_make_alias nvm_print_alias_file nvm_print_alias_path \
-        nvm_print_default_alias nvm_print_formatted_alias nvm_resolve_local_alias \
+        nvm_print_default_alias nvm_print_formatted_alias nvm_resolve_local_alias nvm_alias_leads_to_lts \
         nvm_replace_literal nvm_sanitize_path nvm_sanitize_url nvm_has_colors nvm_has_italics nvm_process_parameters \
         nvm_node_version_has_solaris_binary nvm_iojs_version_has_solaris_binary \
         nvm_curl_libz_support nvm_command_info nvm_type nvm_is_zsh nvm_stdout_is_terminal \
@@ -8134,6 +8169,10 @@ nvm_auto() {
       NVM_CURRENT="$(nvm_ls_current)"
       if [ "_${NVM_CURRENT}" = '_none' ] || [ "_${NVM_CURRENT}" = '_system' ]; then
         NVM_AUTO_VERSION="$(nvm_resolve_local_alias default 2>/dev/null || nvm_echo)"
+        # a newer LTS release must not leave new shells without node when another LTS version is installed
+        if [ "_${NVM_AUTO_VERSION}" = '_N/A' ] && nvm_alias_leads_to_lts default; then
+          NVM_AUTO_VERSION="$(nvm_latest_installed_lts || nvm_echo 'N/A')"
+        fi
         if [ -n "${NVM_AUTO_VERSION}" ]; then
           if [ "_${NVM_AUTO_VERSION}" != '_N/A' ] && nvm_is_valid_version "${NVM_AUTO_VERSION}"; then
             # the default alias, and any flags it stores, have already selected this version
