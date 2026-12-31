@@ -187,12 +187,12 @@ nvm_curl_use_compression() {
 
 nvm_get_latest() {
   local NVM_LATEST_URL
-  local CURL_COMPRESSED_FLAG
   if nvm_has_executable "curl"; then
+    set --
     if nvm_curl_use_compression; then
-      CURL_COMPRESSED_FLAG="--compressed"
+      set -- --compressed
     fi
-    NVM_LATEST_URL="$(command curl -q ${CURL_COMPRESSED_FLAG:-} -w "%{url_effective}\\n" -L -s -S https://latest.nvm.sh -o /dev/null)" || :
+    NVM_LATEST_URL="$(command curl -q "$@" -w "%{url_effective}\\n" -L -s -S https://latest.nvm.sh -o /dev/null)" || :
   elif nvm_has_executable "wget"; then
     # some BusyBox builds of wget lack `--server-response`; header names are case-insensitive, and the space after the colon is optional
     NVM_LATEST_URL="$(command wget -q -S -O /dev/null https://latest.nvm.sh 2>&1 | LC_ALL=C command awk '
@@ -1151,6 +1151,9 @@ nvm_process_nvmrc_content() {
   values=''
   local unpaired_line
   unpaired_line=''
+  local line
+  local key
+  local value
 
   while IFS= read -r line; do
     if [ -z "${line}" ]; then
@@ -1776,6 +1779,7 @@ v[1-9]*}" ;;
   fi
 
   # the `sed` removes both blank lines, and only-whitespace lines (see "weird behavior" ~24 lines up)
+  local VERSIONS
   VERSIONS="$(nvm_echo "${NVM_LS_REMOTE_PRE_MERGED_OUTPUT}
 ${NVM_LS_REMOTE_IOJS_OUTPUT}
 ${NVM_LS_REMOTE_POST_MERGED_OUTPUT}" | nvm_grep -v "N/A" | command sed '/^ *$/d')"

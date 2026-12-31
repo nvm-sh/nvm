@@ -1,0 +1,22 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+CONTENT="$(printf '22\nexample=value\n')"
+line=caller-line
+key=caller-key
+value=caller-value
+nvm_process_nvmrc_content "${CONTENT}" >/dev/null || die 'could not parse nvmrc content'
+[ "${line}" = 'caller-line' ] || die "line was overwritten: >${line}<"
+[ "${key}" = 'caller-key' ] || die "key was overwritten: >${key}<"
+[ "${value}" = 'caller-value' ] || die "value was overwritten: >${value}<"
+
+unset line key value
+nvm_process_nvmrc_content "${CONTENT}" >/dev/null || die 'could not parse nvmrc content'
+[ "_${line-unset}" = '_unset' ] || die 'line leaked into caller'
+[ "_${key-unset}" = '_unset' ] || die 'key leaked into caller'
+[ "_${value-unset}" = '_unset' ] || die 'value leaked into caller'
+[ "$(nvm_process_nvmrc_content "${CONTENT}")" = '22' ] || die 'expected version 22'

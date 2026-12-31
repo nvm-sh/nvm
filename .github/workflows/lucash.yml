@@ -1,0 +1,34 @@
+name: 'Tests: Lucash shell audit'
+
+on: [pull_request, push]
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  lucash:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2
+        with:
+          allowed-endpoints:
+            api.github.com:443
+            github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            tuf-repo-cdn.sigstore.dev:443
+            tmaproduction.blob.core.windows.net:443
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Start with an advisory check while existing findings are triaged.
+      # Keep the existing ShellCheck matrix; avoid duplicating its checks.
+      - name: Audit shell scripts
+        continue-on-error: true
+        uses: lucash-org/lucash-audit-action@7f3983497ef915a02f98b206fb495f7a6e08608c # v1.1.0
+        with:
+          # Focus on shipped scripts and tooling, not test fixtures.
+          exclude: |
+            test/**

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+
+die () { echo "$@" >&2; exit 1; }
+
+TEST_DIR="$(command mktemp -d)" || die 'Unable to create temporary directory'
+trap 'rm -rf "${TEST_DIR}"' 0
+export HOME="${TEST_DIR}/home"
+export NVM_DIR="${TEST_DIR}/nvm"
+export METHOD=git
+export PROFILE=''
+export SHELL='/bin/unknown'
+unset ZDOTDIR XDG_CONFIG_HOME
+command mkdir "${HOME}" "${NVM_DIR}" || die 'Unable to create test directories'
+: > "${HOME}/.profile"
+: > "${NVM_DIR}/nvm.sh"
+
+NVM_ENV=testing \. ../../install.sh
+nvm_invoking_login_shell() { return 1; }
+nvm_has() { [ "$1" = git ]; }
+install_nvm_from_git() { :; }
+nvm_check_global_modules() { :; }
+nvm_install_node() { :; }
+
+check_profile_scope() {
+  local EACH_PROFILE
+  EACH_PROFILE='caller profile'
+  nvm_detect_profile > "${TEST_DIR}/detected-profile" || die 'Profile detection failed'
+  [ "$(command cat "${TEST_DIR}/detected-profile")" = "${HOME}/.profile" ] || die 'The fallback profile was not detected'
+  [ "${EACH_PROFILE}" = 'caller profile' ] || die 'nvm_detect_profile overwrote caller EACH_PROFILE'
+}
+
+check_install_scope() {
+  local SOURCE_STR COMPLETION_STR BASH_OR_ZSH
+  SOURCE_STR='caller source'
+  COMPLETION_STR='caller completion'
+  BASH_OR_ZSH='caller shell'
+  PROFILE=/dev/null nvm_do_install > "${TEST_DIR}/install-output" || die 'Installation failed'
+  local FAILED
+  FAILED=0
+  [ "${SOURCE_STR}" = 'caller source' ] || { echo 'nvm_do_install overwrote caller SOURCE_STR' >&2; FAILED=1; }
+  [ "${COMPLETION_STR}" = 'caller completion' ] || { echo 'nvm_do_install overwrote caller COMPLETION_STR' >&2; FAILED=1; }
+  [ "${BASH_OR_ZSH}" = 'caller shell' ] || { echo 'nvm_do_install overwrote caller BASH_OR_ZSH' >&2; FAILED=1; }
+  command grep -Fq 'Close and reopen your terminal' "${TEST_DIR}/install-output" || die 'Missing installation instructions'
+  return "${FAILED}"
+}
+
+case "${1-}" in
+  profile) check_profile_scope ;;
+  install) check_install_scope ;;
+  '') check_profile_scope && check_install_scope ;;
+  *) die 'Unknown test case' ;;
+esac

@@ -1,0 +1,34 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+export TEST_DIR
+trap 'command rm -rf "${TEST_DIR}"' 0
+
+cat > "${TEST_DIR}/curl" <<'MOCK' || die 'could not create the curl mock'
+#!/bin/sh
+printf '%s\n' "$@" > "${TEST_DIR}/argv"
+printf '%s\n' 'https://github.com/nvm-sh/nvm/releases/tag/v0.0.0'
+MOCK
+chmod +x "${TEST_DIR}/curl" || die 'could not make the curl mock executable'
+PATH="${TEST_DIR}:${PATH}"
+export PATH
+
+nvm_curl_use_compression () { return 1; }
+CURL_COMPRESSED_FLAG='--unexpected flag'
+export CURL_COMPRESSED_FLAG
+nvm_get_latest >/dev/null || die 'nvm_get_latest failed without compression'
+[ "$(head -n 1 "${TEST_DIR}/argv")" = '-q' ] || die 'curl -q must be first'
+[ "$(sed -n '2p' "${TEST_DIR}/argv")" = '-w' ] || die 'unexpected inherited curl option'
+[ "${CURL_COMPRESSED_FLAG}" = '--unexpected flag' ] || die 'caller flag overwritten'
+
+nvm_curl_use_compression () { return 0; }
+nvm_get_latest >/dev/null || die 'nvm_get_latest failed with compression'
+[ "$(head -n 1 "${TEST_DIR}/argv")" = '-q' ] || die 'curl -q must be first'
+[ "$(sed -n '2p' "${TEST_DIR}/argv")" = '--compressed' ] || die 'compression flag missing'
+[ "$(sed -n '3p' "${TEST_DIR}/argv")" = '-w' ] || die 'unexpected extra curl option'
+[ "${CURL_COMPRESSED_FLAG}" = '--unexpected flag' ] || die 'caller flag overwritten'

@@ -396,6 +396,7 @@ nvm_detect_profile() {
   fi
 
   if [ -z "$DETECTED_PROFILE" ]; then
+    local EACH_PROFILE
     for EACH_PROFILE in ".profile" ".bashrc" ".bash_profile" ".bash_login" ".zprofile" ".zshrc"
     do
       if DETECTED_PROFILE="$(nvm_try_profile "${ZDOTDIR:-${HOME}}/${EACH_PROFILE}")"; then
@@ -539,10 +540,13 @@ nvm_do_install() {
     esac
   fi
 
+  local SOURCE_STR
   SOURCE_STR="\\nexport NVM_DIR=\"${PROFILE_INSTALL_DIR}\"\\n[ -s \"\$NVM_DIR/nvm.sh\" ] && \\. \"\$NVM_DIR/nvm.sh\"  # This loads nvm\\n"
 
+  local COMPLETION_STR
   # shellcheck disable=SC2016
   COMPLETION_STR='[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion\n'
+  local BASH_OR_ZSH
   BASH_OR_ZSH=false
 
   if [ "${PROFILE-}" = '/dev/null' ] ; then
