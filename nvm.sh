@@ -1507,11 +1507,15 @@ nvm_ensure_version_installed() {
   fi
 }
 
-# args: version
+# args: version [--resolved]
 # Explains, and succeeds, when the version only matches installed versions outside the selected categories.
 nvm_explain_excluded_version() {
   local NVM_EXCLUDED_VERSION
-  NVM_EXCLUDED_VERSION="$(NVM_ONLY_SELECTED='alpha,lts,non-lts,iojs' nvm_version "${1-}" 2>/dev/null)" ||:
+  if [ "${2-}" = '--resolved' ]; then
+    NVM_EXCLUDED_VERSION="${1-}"
+  else
+    NVM_EXCLUDED_VERSION="$(NVM_ONLY_SELECTED='alpha,lts,non-lts,iojs' nvm_version "${1-}" 2>/dev/null)" ||:
+  fi
   if [ "_${NVM_EXCLUDED_VERSION:-N/A}" = '_N/A' ] || ! nvm_is_version_installed "${NVM_EXCLUDED_VERSION}"; then
     return 1
   fi
@@ -7162,132 +7166,7 @@ nvm() {
 
       nvm_use_resolved_version "${NVM_VERSION}" "${NVM_SILENT}" "${NVM_DELETE_PREFIX}" "${NVM_PROVIDED_VERSION}" "${NVM_WRITE_TO_NVMRC}"
     ;;
-    "run")
-      local NVM_provided_version
-      NVM_provided_version=''
-      local NVM_has_checked_nvmrc
-      NVM_has_checked_nvmrc=0
-      local NVM_IS_VERSION_FROM_NVMRC
-      NVM_IS_VERSION_FROM_NVMRC=0
-      # run given version of node
-
-      local NVM_SILENT
-      NVM_SILENT=''
-      local NVM_SILENT_ARG
-      NVM_SILENT_ARG=''
-      local NVM_LTS
-      NVM_LTS=''
-      while [ $# -gt 0 ]; do
-        case "$1" in
-          --silent)
-            NVM_SILENT=1
-            NVM_SILENT_ARG='--silent'
-            shift
-          ;;
-          --lts) NVM_LTS='*' ; shift ;;
-          --lts=*) NVM_LTS="${1##--lts=}" ; shift ;;
-          --only | --only=*)
-            NVM_ONLY_FLAG="${1#--only}"
-            NVM_ONLY_FLAG="${NVM_ONLY_FLAG#=}"
-            NVM_ONLY_FLAG_COUNT=$((NVM_ONLY_FLAG_COUNT + 1))
-            shift
-          ;;
-          *)
-            if [ -n "$1" ]; then
-              break
-            else
-              shift
-            fi
-          ;; # stop processing arguments
-        esac
-      done
-
-      # an `lts/` version is an LTS selection, like `--lts`
-      local NVM_LTS_REQUEST
-      NVM_LTS_REQUEST=''
-      case "${1-}" in
-        lts/*) NVM_LTS_REQUEST='*' ;;
-      esac
-      NVM_ONLY_RESOLVED="$(nvm_resolve_only "${NVM_ONLY_FLAG_COUNT}" "${NVM_ONLY_FLAG-}" "${NVM_LTS:-${NVM_LTS_REQUEST}}")" || return $?
-      local NVM_ONLY_SELECTED
-      NVM_ONLY_SELECTED="${NVM_ONLY_RESOLVED}"
-
-      if [ $# -lt 1 ] && [ -z "${NVM_LTS-}" ]; then
-        local NVM_RC_VERSION
-        NVM_RC_VERSION=''
-        { NVM_RC_VERSION="$(NVM_SILENT="${NVM_SILENT:-0}" nvm_rc_version 3>&1 1>&4)"; } 4>&1 && NVM_has_checked_nvmrc=1
-        if [ -n "${NVM_RC_VERSION}" ]; then
-          nvm_select_lts_from_nvmrc "${NVM_RC_VERSION}" || return $?
-          NVM_VERSION="$(nvm_version "${NVM_RC_VERSION}")" ||:
-        fi
-        if [ "${NVM_VERSION:-N/A}" = 'N/A' ]; then
-          if [ -n "${NVM_RC_VERSION}" ] && nvm_explain_excluded_version "${NVM_RC_VERSION}"; then
-            return 127
-          fi
-          nvm_err 'Usage: nvm run [<version>] [<args>]'
-          nvm_err '  Provide a <version>, or run from a directory containing an .nvmrc file.'
-          nvm_err '  Run `nvm --help` for full help.'
-          return 127
-        fi
-      fi
-
-      if [ -z "${NVM_LTS-}" ]; then
-        NVM_provided_version="$1"
-        if [ -n "${NVM_provided_version}" ]; then
-          NVM_VERSION="$(nvm_version "${NVM_provided_version}")" ||:
-          if [ "_${NVM_VERSION:-N/A}" = '_N/A' ] && ! nvm_is_valid_version "${NVM_provided_version}"; then
-            NVM_provided_version=''
-            if [ $NVM_has_checked_nvmrc -ne 1 ]; then
-              { NVM_RC_VERSION="$(NVM_SILENT="${NVM_SILENT:-0}" nvm_rc_version 3>&1 1>&4)"; } 4>&1 && NVM_has_checked_nvmrc=1
-            fi
-            if [ -z "${NVM_RC_VERSION-}" ]; then
-              if [ "${NVM_SILENT:-0}" -ne 1 ]; then
-                nvm_err 'WARNING: `nvm run` was invoked without a version argument and without an .nvmrc file.'
-                nvm_err '  Falling back to the active node version; this will become an error in a future release.'
-                nvm_err '  Pass `current` explicitly (e.g. `nvm run current ...`) to silence this warning.'
-              fi
-              NVM_RC_VERSION="$(nvm_version current)" ||:
-            fi
-            NVM_provided_version="${NVM_RC_VERSION}"
-            NVM_IS_VERSION_FROM_NVMRC=1
-            nvm_select_lts_from_nvmrc "${NVM_RC_VERSION}" || return $?
-            NVM_VERSION="$(nvm_version "${NVM_RC_VERSION}")" ||:
-          else
-            shift
-          fi
-        fi
-      fi
-
-      local NVM_IOJS
-      NVM_IOJS=''
-      if nvm_is_iojs_version "${NVM_VERSION}"; then
-        NVM_IOJS=true
-      fi
-
-      local NVM_EXIT_CODE
-
-      nvm_is_zsh && setopt local_options shwordsplit
-      local NVM_LTS_ARG
-      NVM_LTS_ARG=''
-      if [ -n "${NVM_LTS-}" ]; then
-        NVM_LTS_ARG="--lts=${NVM_LTS-}"
-        NVM_VERSION=''
-      fi
-      if [ -n "${NVM_VERSION}" ] && [ "_${NVM_VERSION}" != '_N/A' ]; then
-        # the version is selected, maybe by an alias's own flags, so using it needs no other check
-        NVM_ONLY_SELECTED='alpha,lts,non-lts,iojs'
-      fi
-      if [ "_${NVM_VERSION}" = "_N/A" ]; then
-        nvm_ensure_version_installed "${NVM_provided_version}" "${NVM_IS_VERSION_FROM_NVMRC}"
-      elif [ "${NVM_IOJS}" = true ]; then
-        nvm exec "${NVM_SILENT_ARG-}" "${NVM_LTS_ARG-}" "${NVM_VERSION}" iojs "$@"
-      else
-        nvm exec "${NVM_SILENT_ARG-}" "${NVM_LTS_ARG-}" "${NVM_VERSION}" node "$@"
-      fi
-      NVM_EXIT_CODE="$?"
-      return $NVM_EXIT_CODE
-    ;;
-    "exec")
+    "run" | "exec")
       local NVM_SILENT
       NVM_SILENT=''
       local NVM_LTS
@@ -7305,6 +7184,10 @@ nvm() {
           ;;
           --) break ;;
           --*)
+            # In `nvm run`, these are options for node.
+            if [ "${NVM_COMMAND}" = 'run' ]; then
+              break
+            fi
             nvm_err "Unsupported option \"$1\"."
             return 55
           ;;
@@ -7329,18 +7212,34 @@ nvm() {
       NVM_ONLY_SELECTED="${NVM_ONLY_RESOLVED}"
 
       local NVM_provided_version
-      NVM_provided_version="$1"
+      NVM_provided_version="${1-}"
       local NVM_VERSION_SOURCE
       NVM_VERSION_SOURCE=''
       if [ "${NVM_LTS-}" != '' ]; then
         NVM_LTS="$(nvm_resolve_lts_name "${NVM_LTS}")"
         NVM_provided_version="lts/${NVM_LTS:-*}"
-        NVM_VERSION="${NVM_provided_version}"
+        NVM_VERSION="$(nvm_version "${NVM_provided_version}")" ||:
         NVM_VERSION_SOURCE='lts'
+      elif [ "${NVM_COMMAND}" = 'run' ] && [ $# -eq 0 ]; then
+        { NVM_provided_version="$(NVM_SILENT="${NVM_SILENT:-0}" nvm_rc_version 3>&1 1>&4)"; } 4>&1 ||:
+        if [ -n "${NVM_provided_version}" ]; then
+          nvm_select_lts_from_nvmrc "${NVM_provided_version}" || return $?
+          NVM_VERSION="$(nvm_version "${NVM_provided_version}")" ||:
+        fi
+        if [ "${NVM_VERSION:-N/A}" = 'N/A' ]; then
+          if [ -n "${NVM_provided_version}" ] && nvm_explain_excluded_version "${NVM_provided_version}"; then
+            return 127
+          fi
+          nvm_err 'Usage: nvm run [<version>] [<args>]'
+          nvm_err '  Provide a <version>, or run from a directory containing an .nvmrc file.'
+          nvm_err '  Run `nvm --help` for full help.'
+          return 127
+        fi
+        NVM_VERSION_SOURCE='nvmrc'
       elif [ -n "${NVM_provided_version}" ]; then
         NVM_VERSION="$(nvm_version "${NVM_provided_version}")" ||:
         if [ "_${NVM_VERSION}" = '_N/A' ] && ! nvm_is_valid_version "${NVM_provided_version}"; then
-          { NVM_provided_version="$(NVM_SILENT="${NVM_SILENT:-0}" nvm_rc_version 3>&1 1>&4)"; } 4>&1 && NVM_has_checked_nvmrc=1
+          { NVM_provided_version="$(NVM_SILENT="${NVM_SILENT:-0}" nvm_rc_version 3>&1 1>&4)"; } 4>&1 ||:
           nvm_select_lts_from_nvmrc "${NVM_provided_version}" || return $?
           NVM_VERSION="$(nvm_version "${NVM_provided_version}")" ||:
           if [ -n "${NVM_provided_version}" ]; then
@@ -7354,23 +7253,32 @@ nvm() {
 
       if [ -z "${NVM_VERSION_SOURCE}" ]; then
         if [ "${NVM_SILENT:-0}" -ne 1 ]; then
-          nvm_err 'WARNING: `nvm exec` was invoked without a version argument and without an .nvmrc file.'
+          nvm_err "WARNING: \`nvm ${NVM_COMMAND}\` was invoked without a version argument and without an .nvmrc file."
           nvm_err '  Falling back to the active node version; this will become an error in a future release.'
-          nvm_err '  Pass `current` explicitly (e.g. `nvm exec current ...`) to silence this warning.'
+          nvm_err "  Pass \`current\` explicitly (e.g. \`nvm ${NVM_COMMAND} current ...\`) to silence this warning."
         fi
         NVM_provided_version='current'
         NVM_VERSION="$(nvm_version current)" ||:
+        # `run` applies --only to its implicit fallback, too.
+        if [ "${NVM_COMMAND}" = 'run' ] && ! nvm_is_version_selected "${NVM_VERSION}" && nvm_explain_excluded_version "${NVM_VERSION}" --resolved; then
+          return 1
+        fi
       fi
 
-      local NVM_EXIT_CODE
-      nvm_ensure_version_installed "${NVM_provided_version}"
-      NVM_EXIT_CODE=$?
-      if [ "${NVM_EXIT_CODE}" != "0" ]; then
-        # shellcheck disable=SC2086
-        return $NVM_EXIT_CODE
+      if [ "${NVM_VERSION}" = 'system' ] || ! nvm_is_version_installed "${NVM_VERSION}"; then
+        if [ "${NVM_COMMAND}" = 'run' ] && [ "${NVM_VERSION_SOURCE}" = 'nvmrc' ]; then
+          nvm_ensure_version_installed "${NVM_provided_version}" 1 || return $?
+        else
+          nvm_ensure_version_installed "${NVM_provided_version}" || return $?
+        fi
       fi
-      # the version is selected, maybe by an alias's own flags, so using it needs no other check
-      NVM_ONLY_SELECTED='alpha,lts,non-lts,iojs'
+      if [ "${NVM_COMMAND}" = 'run' ]; then
+        if nvm_is_iojs_version "${NVM_VERSION}"; then
+          set -- iojs "$@"
+        else
+          set -- node "$@"
+        fi
+      fi
 
       if [ "${NVM_SILENT:-0}" -ne 1 ]; then
         local NVM_EXEC_NPM_VERSION
@@ -7379,20 +7287,28 @@ nvm() {
           if [ "_${NVM_VERSION}" = '_system' ]; then
             nvm use --silent system
           else
-            nvm_use_resolved_version --no-symlink "$(nvm_version "${NVM_VERSION}")" 1
+            nvm_use_resolved_version --no-symlink "${NVM_VERSION}" 1
           fi && nvm_print_npm_version
         )" ||:
         if [ "${NVM_LTS-}" = '*' ]; then
-          nvm_echo "Running node latest LTS -> $(nvm_version "${NVM_VERSION}")${NVM_EXEC_NPM_VERSION}"
+          nvm_echo "Running node latest LTS -> ${NVM_VERSION}${NVM_EXEC_NPM_VERSION}"
         elif [ -n "${NVM_LTS-}" ]; then
-          nvm_echo "Running node LTS \"${NVM_LTS-}\" -> $(nvm_version "${NVM_VERSION}")${NVM_EXEC_NPM_VERSION}"
+          nvm_echo "Running node LTS \"${NVM_LTS-}\" -> ${NVM_VERSION}${NVM_EXEC_NPM_VERSION}"
         elif nvm_is_iojs_version "${NVM_VERSION}"; then
           nvm_echo "Running io.js $(nvm_strip_iojs_prefix "${NVM_VERSION}")${NVM_EXEC_NPM_VERSION}"
         else
           nvm_echo "Running node ${NVM_VERSION}${NVM_EXEC_NPM_VERSION}"
         fi
       fi
-      NVM_ONLY_SELECTED="${NVM_ONLY_SELECTED}" NODE_VERSION="${NVM_VERSION}" "${NVM_DIR}/nvm-exec" "$@"
+      # Pass the selected version separately. Older launchers expect the command
+      # as their first argument, and LTS commands see the selector in NODE_VERSION.
+      local NVM_EXEC_NODE_VERSION
+      NVM_EXEC_NODE_VERSION="${NVM_VERSION}"
+      if [ "${NVM_VERSION_SOURCE}" = 'lts' ]; then
+        NVM_EXEC_NODE_VERSION="${NVM_provided_version}"
+      fi
+      NVM_ONLY_SELECTED='alpha,lts,non-lts,iojs' NVM_EXEC_RESOLVED_VERSION="${NVM_VERSION}" \
+        NODE_VERSION="${NVM_EXEC_NODE_VERSION}" "${NVM_DIR}/nvm-exec" "$@"
     ;;
     "ls" | "list")
       local NVM_PATTERN
