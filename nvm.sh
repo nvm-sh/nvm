@@ -8006,6 +8006,7 @@ nvm() {
         nvm_echo
         nvm_err_with_colors "\033[1;37mPlease pass in five \033[1;31mvalid color codes\033[1;37m. Choose from: rRgGbBcCyYmMkKeW\033[0m"
       fi
+      return "${NVM_EXIT_CODE}"
     ;;
     *)
       >&2 nvm --help

@@ -1,0 +1,14 @@
+#!/bin/sh
+
+die() { echo "$@" >&2; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh
+
+nvm set-colors bygre >/dev/null 2>&1 || die 'valid colors should succeed'
+[ "${NVM_COLORS-}" = 'bygre' ] || die 'valid colors should be set'
+
+EXIT_CODE=0
+nvm set-colors bgxre >/dev/null 2>&1 || EXIT_CODE=$?
+[ "${EXIT_CODE}" -eq 17 ] || die "invalid colors returned ${EXIT_CODE}, expected 17"
+[ "${NVM_COLORS-}" = 'bygre' ] || die 'invalid colors should not change NVM_COLORS'
