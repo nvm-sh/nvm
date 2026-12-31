@@ -7840,8 +7840,8 @@ nvm() {
       nvm_reinstall_packages "${NVM_VERSION}"
     ;;
     "clear-cache")
-      command rm -f "${NVM_DIR}/v*" "$(nvm_version_dir)" 2>/dev/null
-      nvm_echo 'nvm cache cleared.'
+      # the older name of `nvm cache clear`
+      nvm cache clear
     ;;
     "version")
       local NVM_PATTERN
