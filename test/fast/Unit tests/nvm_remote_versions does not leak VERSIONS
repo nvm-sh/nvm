@@ -1,0 +1,20 @@
+#!/bin/sh
+
+die () { echo "$@" ; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+nvm_ls_remote () { nvm_echo 'v0.12.18'; nvm_echo 'v20.0.0'; }
+nvm_ls_remote_iojs () { nvm_echo 'iojs-v3.3.1'; }
+
+VERSIONS=caller-versions
+nvm_remote_versions foo >/dev/null || die 'nvm_remote_versions failed'
+[ "${VERSIONS}" = 'caller-versions' ] || die "VERSIONS was overwritten: >${VERSIONS}<"
+
+unset VERSIONS
+nvm_remote_versions foo >/dev/null || die 'nvm_remote_versions failed'
+[ "_${VERSIONS-unset}" = '_unset' ] || die 'VERSIONS leaked into caller'
+[ "$(nvm_remote_versions foo)" = 'v0.12.18
+iojs-v3.3.1
+v20.0.0' ] || die 'unexpected version output'
