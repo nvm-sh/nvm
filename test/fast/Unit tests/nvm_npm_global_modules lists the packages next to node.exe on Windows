@@ -1,0 +1,54 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+NVM_DIR="${TEST_DIR}/nvm"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+HOME="${TEST_DIR}/home"
+export NVM_DIR NVM_CACHE_DIR HOME
+mkdir -p "${NVM_DIR}" "${HOME}" "${TEST_DIR}/bin" || die 'could not create fixture directories'
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG NVM_SYMLINK_CURRENT npm_config_prefix NPM_CONFIG_PREFIX PREFIX
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+nvm_die_on_prefix() { return 0; }
+nvm_get_os() { nvm_echo win; }
+
+SOURCE='v20.0.0'
+make_fake_node "${SOURCE}" || die 'fake node could not be made'
+
+cat > "${TEST_DIR}/bin/cygpath" <<'CYGPATH' || die 'could not make the fake cygpath'
+#!/bin/sh
+[ "$1" = '-m' ] && printf 'C:%s\n' "$2"
+CYGPATH
+
+# npm for Windows needs a Windows path, and has no `lib` directory in its prefix
+cat > "${TEST_DIR}/bin/npm" <<'NPM' || die 'could not make the fake npm'
+#!/bin/sh
+[ "$*" = 'list -g --depth=0' ] || exit 1
+printf '%s\n' "${npm_config_prefix}"
+if [ "${npm_config_prefix}" = "C:${SOURCE_BIN}" ]; then
+  printf '%s\n' '+-- from-source@1.0.0'
+else
+  printf '%s\n' '`-- (empty)'
+fi
+NPM
+chmod +x "${TEST_DIR}/bin/cygpath" "${TEST_DIR}/bin/npm" || die 'could not make the fake tools executable'
+SOURCE_BIN="$(nvm_version_path "${SOURCE}")/bin"
+export SOURCE_BIN
+PATH="${TEST_DIR}/bin:${PATH}"
+
+try nvm_npm_global_modules "${SOURCE}" --resolved
+[ "${CAPTURED_EXIT_CODE}" = 0 ] || die "expected exit code 0, got ${CAPTURED_EXIT_CODE}"
+[ "${CAPTURED_STDOUT}" = 'from-source@1.0.0 //// ' ] || die "expected the source version's packages, got >${CAPTURED_STDOUT}<"
