@@ -1,0 +1,22 @@
+#!/bin/sh
+
+die () { echo "$@" >&2; exit 1; }
+
+if [ -z "${ZSH_VERSION-}" ]; then
+  if ! command -v zsh >/dev/null 2>&1; then
+    echo 'zsh not available, skipping'
+    exit 0
+  fi
+  exec zsh -f "$0"
+fi
+
+# Global aliases expand even after `command` when zsh reads the function.
+alias -g 'grep=grep -n' || die 'could not set the global alias'
+set -- --no-use
+\. ../../../nvm.sh || die 'could not load nvm.sh'
+
+OUTPUT="$(printf '%s\n' v8.11.0 v8.12.0 | nvm_grep -e '^v8\.12\.')" || die 'nvm_grep failed'
+[ "${OUTPUT}" = 'v8.12.0' ] || die "expected a bare version, got >${OUTPUT}<"
+
+OUTPUT="$(printf '%s\n' v8.11.0 v8.12.0 | grep -e '^v8\.12\.')" || die 'aliased grep failed'
+[ "${OUTPUT}" = '2:v8.12.0' ] || die "expected the caller's alias to remain active, got >${OUTPUT}<"
