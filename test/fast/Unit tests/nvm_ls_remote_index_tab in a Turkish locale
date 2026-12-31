@@ -1,0 +1,40 @@
+#!/bin/sh
+
+TEST_DIR=''
+cleanup () {
+  case "${TEST_DIR}" in
+    /*) command rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create a temporary directory'
+export NVM_DIR="${TEST_DIR}/nvm"
+mkdir -p "${NVM_DIR}" || die 'could not create NVM_DIR'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh
+
+# most Linux systems do not have this locale, but glibc can build it without root
+if ! command locale -a 2>/dev/null | command grep -q '^tr_TR\.\(utf8\|UTF-8\)$'; then
+  command localedef -i tr_TR -f UTF-8 "${TEST_DIR}/tr_TR.UTF-8" >/dev/null 2>&1
+  [ -f "${TEST_DIR}/tr_TR.UTF-8/LC_CTYPE" ] || { echo 'no Turkish locale is available; skipping'; exit 0; }
+  export LOCPATH="${TEST_DIR}"
+fi
+export LC_ALL=tr_TR.UTF-8
+
+INDEX_TAB="$PWD/mocks/nodejs.org-dist-index.tab"
+
+# only the listing and the aliases are under test
+nvm_record_lts_status() { :; }
+
+nvm_download() {
+  command cat "${INDEX_TAB}"
+}
+
+OUTPUT="$(NVM_LTS=iron nvm_ls_remote_index_tab node std '')" || die "listing the iron LTS line failed: >${OUTPUT}<"
+nvm_echo "${OUTPUT}" | LC_ALL=C command grep -q '^v20\.9\.0 Iron' || die "the iron LTS line should include v20.9.0; got >${OUTPUT}<"
+
+[ -f "$(nvm_alias_path)/lts/iron" ] || die "lts/iron was not created; got >$(command ls "$(nvm_alias_path)/lts")<"
