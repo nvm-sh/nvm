@@ -97,7 +97,8 @@ nvm_err_with_colors() {
 }
 
 nvm_grep() {
-  GREP_OPTIONS='' command grep "$@"
+  # zsh expands global aliases even after `command`.
+  GREP_OPTIONS='' command 'grep' "$@"
 }
 
 nvm_has() {
