@@ -1,0 +1,25 @@
+{
+  "name": "nvm",
+  "owner": {
+    "name": "nvm-sh",
+    "url": "https://github.com/nvm-sh"
+  },
+  "description": "Agent skills for Node Version Manager (nvm): install nvm, manage Node.js versions, and troubleshoot common issues.",
+  "interface": {
+    "displayName": "nvm"
+  },
+  "plugins": [
+    {
+      "name": "nvm",
+      "source": {
+        "source": "local",
+        "path": "./plugins/nvm"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Coding"
+    }
+  ]
+}
