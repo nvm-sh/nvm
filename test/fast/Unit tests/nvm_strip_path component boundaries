@@ -1,0 +1,16 @@
+#!/bin/sh
+
+die() { echo "$@" >&2; exit 1; }
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+
+for DIR in "${NVM_DIR}/v0.10.5" "${NVM_DIR}/versions/node/v22.0.0"; do
+  for SUFFIX in /bin /share/man /lib/node_modules; do
+    ENTRY="${DIR}${SUFFIX}"
+    ORIGINAL="${ENTRY}-tools:${ENTRY}:${ENTRY}2:/usr/bin"
+    EXPECTED="${ENTRY}-tools:${ENTRY}2:/usr/bin"
+    RESULT="$(nvm_strip_path "${ORIGINAL}" "${SUFFIX}")" || die "could not strip ${ORIGINAL}"
+    [ "${RESULT}" = "${EXPECTED}" ] || die "expected ${EXPECTED}, got ${RESULT}"
+  done
+done
