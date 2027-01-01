@@ -1,0 +1,47 @@
+#!/bin/sh
+
+TEST_DIR="$(mktemp -d)" || exit 1
+cleanup() { command rm -rf "${TEST_DIR}"; }
+trap cleanup 0
+
+die() { echo "$@"; exit 1; }
+
+NVM_DIR="${TEST_DIR}/nvm"
+NVM_CACHE_DIR="${TEST_DIR}/cache"
+export NVM_DIR NVM_CACHE_DIR
+unset NVM_ONLY NVM_ONLY_SELECTED NVM_DEBUG
+mkdir -p "${NVM_DIR}/alias" || die 'could not create alias dir'
+
+: nvm.sh
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+for VERSION in v20.1.1 v20.1.10 v22.1.0 v24.1.0; do
+  make_fake_node "${VERSION}" || die "could not make fake node ${VERSION}"
+done
+make_fake_iojs v3.3.1 || die 'could not make fake io.js v3.3.1'
+nvm_make_alias default 20.1.1 || die 'could not create alias default'
+nvm_make_alias flagged '--lts 20.1.1' || die 'could not create alias flagged'
+nvm_make_alias ten 20.1.10 || die 'could not create alias ten'
+nvm_make_alias minor 20.1 || die 'could not create alias minor'
+nvm_make_alias io iojs-3.3.1 || die 'could not create alias io'
+# aliases resolve before versions, so `a` and `b` both resolve to v20.1.10
+nvm_make_alias 22.1.0 v20.1.10 || die 'could not create alias 22.1.0'
+nvm_make_alias a 22.1.0 || die 'could not create alias a'
+nvm_make_alias v24.1.0 v20.1.10 || die 'could not create alias v24.1.0'
+nvm_make_alias b 24.1.0 || die 'could not create alias b'
+
+nvm deactivate >/dev/null 2>&1
+# `v24.1.0` would name the alias
+for VERSION in v20.1.1 v22.1.0 24.1.0 iojs-v3.3.1; do
+  nvm uninstall "${VERSION}" >/dev/null 2>&1 || die "could not uninstall ${VERSION}"
+done
+
+for NAME in default flagged io; do
+  [ ! -e "$(nvm_alias_path)/${NAME}" ] || die "alias \`${NAME}\` should be removed; got >$(nvm_alias "${NAME}")<"
+done
+for NAME in ten minor a b; do
+  [ -f "$(nvm_alias_path)/${NAME}" ] || die "alias \`${NAME}\` should be kept"
+done
