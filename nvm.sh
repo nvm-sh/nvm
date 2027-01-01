@@ -1930,7 +1930,7 @@ nvm_strip_path() {
   BEGIN { NVM_DIR = ENVIRON["NVM_DIR"] }
   index($0, NVM_DIR) == 1 {
     path = substr($0, length(NVM_DIR) + 1)
-    if (path ~ "^(/versions/[^/]*)?/[^/]*'"${2-}"'.*$") { next }
+    if (path ~ "^(/versions/[^/]*)?/[^/]*'"${2-}"'(/|$)") { next }
   }
   { printf "%s%s", sep, $0; sep=RS }')"
   # mawk does not support RT, so preserve trailing colon manually
