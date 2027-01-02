@@ -5052,11 +5052,15 @@ nvm_npm_global_modules() {
     # npm list can emit a usable tree before reporting dependency problems.
     # A successful command with no output gets a blank header. Print the
     # header with a leading `1`, even if no packages remain.
+    # npm lists a broken package, such as a link to a deleted directory, without a version,
+    # or before v7, as an error. Installing it can fail for all packages, so mark it with `!`.
     {
       if nvm_npm list -g --depth=0 2>/dev/null; then
         nvm_echo ''
       fi
-    } | command sed -e '1s/^/1/' -e '1b' -e '/UNMET PEER DEPENDENCY/d' -e 's/^[^[:alnum:]@(]*\([[:alnum:]@(]\)/- \1/' || exit $?
+    } | command sed -e '1s/^/1/' -e '1b' -e '/UNMET PEER DEPENDENCY/d' -e 's/^[^[:alnum:]@(]*\([[:alnum:]@(]\)/- \1/' \
+      -e 's/^- error: /! error: /' -e '/ -> /b' -e '/^- npm@/b' -e '/^- corepack@/b' \
+      -e 's/^- \(.*\)@$/! \1/' -e 's/^- \(@\{0,1\}[^@]*\)@ .*/! \1/' || exit $?
     # npm can be uninstalled like any other global package, which only matters if nothing was listed
     nvm_has npm || exit 5
   ) || NVM_NPM_LIST_STATUS=$?
@@ -5081,8 +5085,15 @@ nvm_npm_global_modules() {
   # npm marks it as a link to itself when its path goes through a symlink, such as when NVM_DIR is one
   NVM_GLOBAL_DIR="${NVM_GLOBAL_DIR% -> ./}"
 
+  local NVM_BROKEN
+  NVM_BROKEN="$(nvm_echo "${NPMLIST}" | command sed -n 's/^! // p')"
+  if [ -n "${NVM_BROKEN}" ]; then
+    nvm_err "Skipping broken global packages from ${VERSION}:"
+    nvm_err "${NVM_BROKEN}"
+  fi
+
   local INSTALLS
-  INSTALLS=$(nvm_echo "${NPMLIST}" | command sed -e '/ -> / d' -e '/ (empty)/ d' -e 's/^.* \(.*@[^ ]*\).*/\1/' -e '/^npm@[^ ]*.*$/ d' -e '/^corepack@[^ ]*.*$/ d' | command xargs)
+  INSTALLS=$(nvm_echo "${NPMLIST}" | command sed -e '/^! / d' -e '/ -> / d' -e '/ (empty)/ d' -e 's/^.* \(.*@[^ ]*\).*/\1/' -e '/^npm@[^ ]*.*$/ d' -e '/^corepack@[^ ]*.*$/ d' | command xargs)
 
   # npm v7.15+ prints a link's target relative to this global directory, and another
   # version's can be at a different depth, so use the path of the link itself
@@ -5095,6 +5106,9 @@ nvm_npm_global_modules() {
   done)"
 
   nvm_echo "${INSTALLS} //// ${LINKS}"
+  if [ -n "${NVM_BROKEN}" ]; then
+    return 1
+  fi
 }
 
 # The caller has already selected the source version.
@@ -5117,7 +5131,8 @@ nvm_reinstall_packages() {
     fi
     nvm_err "npm is not available in ${NVM_VERSION}, so its global packages can not be reinstalled."
   fi
-  if [ -n "${NVM_REINSTALL_EXIT_CODE}" ]; then
+  # a failure that still lists packages only skipped some: migrate the others, then fail
+  if [ -n "${NVM_REINSTALL_EXIT_CODE}" ] && [ -z "${NVM_NPMLIST}" ]; then
     return "${NVM_REINSTALL_EXIT_CODE}"
   fi
   local NVM_INSTALLS
