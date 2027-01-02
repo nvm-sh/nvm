@@ -1,0 +1,96 @@
+#!/bin/sh
+
+ORIG_PATH="${PATH}"
+TEST_DIR=''
+
+cleanup () {
+  PATH="${ORIG_PATH}"
+  case "${TEST_DIR}" in
+    /*) rm -rf "${TEST_DIR}" ;;
+  esac
+}
+die () { echo "$@" ; exit 1; }
+trap cleanup 0
+
+TEST_DIR="$(mktemp -d)" || die 'could not create temporary directory'
+
+set -- --no-use
+\. ../../../nvm.sh || die 'could not source nvm.sh'
+set --
+\. ../../common.sh || die 'could not source common.sh'
+
+mkdir -p "${TEST_DIR}/bin" "${TEST_DIR}/linked" || die 'could not create directories'
+cat > "${TEST_DIR}/bin/npm" <<'NPM' || die 'could not create fake npm'
+#!/bin/sh
+case "$1" in
+  install) shift 3; printf '%s\n' "$@" > "${NVM_TEST_DIR}/installed" ;;
+  link) pwd > "${NVM_TEST_DIR}/linked-from" ;;
+esac
+NPM
+chmod +x "${TEST_DIR}/bin/npm" || die 'could not make fake npm executable'
+NVM_TEST_DIR="${TEST_DIR}"
+PATH="${TEST_DIR}/bin:${PATH}"
+export NVM_TEST_DIR PATH
+
+nvm() { return 0; }
+nvm_ls_current() { nvm_echo 'v1.2.3'; }
+nvm_npm() { printf '%s\n' "${MOCK_NPM_OUTPUT}"; }
+
+check_skipped() {
+  rm -f "${TEST_DIR}/installed" "${TEST_DIR}/linked-from" || die 'could not reset npm records'
+
+  try nvm_npm_global_modules system
+  EXPECTED="first@1.0.0 @scope/last@2.0.0 //// ${TEST_DIR}/linked"
+  [ "_${CAPTURED_STDOUT}" = "_${EXPECTED}" ] || die "$1: packages: expected >${EXPECTED}<, got >${CAPTURED_STDOUT}<"
+
+  try_err nvm_reinstall_packages system
+  [ "_${CAPTURED_EXIT_CODE}" = '_1' ] || die "$1: expected exit code 1, got ${CAPTURED_EXIT_CODE}: ${CAPTURED_STDERR}"
+  EXPECTED="Skipping broken global packages from system:
+$2
+Failed reinstalling global packages from system."
+  [ "_${CAPTURED_STDERR}" = "_${EXPECTED}" ] || die "$1: stderr: expected >${EXPECTED}<, got >${CAPTURED_STDERR}<"
+  EXPECTED='first@1.0.0
+@scope/last@2.0.0'
+  ACTUAL="$(cat "${TEST_DIR}/installed")"
+  [ "_${ACTUAL}" = "_${EXPECTED}" ] || die "$1: installed: expected >${EXPECTED}<, got >${ACTUAL}<"
+  [ -f "${TEST_DIR}/linked-from" ] || die "$1: the readable link was not linked"
+}
+
+# npm v7+ lists a link to a deleted directory, or a directory with no readable package.json, without a version
+MOCK_NPM_OUTPUT="/fake/lib
+├── @scope/deleted@
+├── deleted-link@
+├── first@1.0.0
+├── linked@ -> ${TEST_DIR}/linked
+├── old tool copy@ invalid: \"*\" from the root project
+├── @scope/old tool copy@ invalid: \"*\" from the root project
+├── npm@10.0.0
+└── @scope/last@2.0.0"
+check_skipped 'npm v7+' '@scope/deleted
+deleted-link
+old tool copy
+@scope/old tool copy'
+
+# npm before v7 lists them as errors, and leaves the quote open
+MOCK_NPM_OUTPUT="/fake/lib
+├──  error: ENOENT: no such file or directory, lstat '/fake/@scope/deleted link
+├──  error: Failed to parse json
+├── first@1.0.0
+├── linked@1.0.0 -> ${TEST_DIR}/linked
+├── npm@6.0.0
+└── @scope/last@2.0.0"
+check_skipped 'npm v6' "error: ENOENT: no such file or directory, lstat '/fake/@scope/deleted link
+error: Failed to parse json"
+
+# a package can be named "error", a working link can end with an @, and the packages that come with node are not migrated
+MOCK_NPM_OUTPUT='/fake/lib
+├── alias@npm:@scope/name@1.0.0
+├── corepack@
+├── error@1.0.0
+├── linked@1.0.0 -> /a/b@
+└── npm@'
+try nvm_npm_global_modules system
+[ "_${CAPTURED_STDOUT}" = '_alias@npm:@scope/name@1.0.0 error@1.0.0 //// /a/b@' ] || die "nothing to skip: got >${CAPTURED_STDOUT}<"
+try_err nvm_npm_global_modules system
+[ "_${CAPTURED_EXIT_CODE}" = '_0' ] || die "nothing to skip: expected exit code 0, got ${CAPTURED_EXIT_CODE}"
+[ -z "${CAPTURED_STDERR}" ] || die "unexpected warning >${CAPTURED_STDERR}<"
